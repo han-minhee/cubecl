@@ -27,6 +27,9 @@ pub struct WgpuStorage {
     vk_storage: bool,
     /// The heap this storage's buffers are bound to, when the driver reports a budget for it.
     budget_heap: Option<u32>,
+    /// Incremented whenever a backing buffer is removed from `memory` or `imported`,
+    /// so stream-side bind-group caches drop entries referencing freed buffers.
+    dealloc_gen: u64,
     #[cfg(feature = "spirv")]
     host_importer: Option<crate::backend::vulkan::host_memory::HostImporter>,
 }
@@ -112,6 +115,7 @@ impl WgpuStorage {
             import_release_pending: false,
             allocated: 0,
             budget_heap: crate::backend::storage_heap(&device, usages, vk_storage),
+            dealloc_gen: 0,
             device,
             buffer_usages: usages,
             vk_storage,
@@ -188,10 +192,18 @@ impl StorageAllocator for WgpuStorage {
     }
 
     fn deallocate(&mut self, id: StorageId) {
+        let mut removed = false;
         if let Some(memory) = self.memory.remove(&id) {
             self.allocated -= memory.buffer.size();
+            removed = true;
         }
-        self.import_release_pending |= self.imported.remove(&id).is_some();
+        if self.imported.remove(&id).is_some() {
+            self.import_release_pending = true;
+            removed = true;
+        }
+        if removed {
+            self.dealloc_gen = self.dealloc_gen.wrapping_add(1);
+        }
     }
 
     fn flush(&mut self) {
@@ -263,6 +275,11 @@ impl WgpuStorage {
     /// so. `None` where it has no figure.
     pub(crate) fn memory_available(&self) -> Option<u64> {
         crate::backend::heap_available(&self.device, self.budget_heap?)
+    }
+
+    /// Generation counter incremented whenever a backing buffer is deallocated.
+    pub(crate) fn dealloc_gen(&self) -> u64 {
+        self.dealloc_gen
     }
 }
 

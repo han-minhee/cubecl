@@ -623,6 +623,7 @@ impl<C: WgpuCompiler> Server for WgpuComputeServer<C> {
         // slot of. Submitted first, so no queued launch reads a slot given back.
         stream.submit();
         stream.info_memory.clear_unpinned();
+        stream.clear_bind_group_cache();
         self.scheduler.relocating(stream_id).reclaim()?;
         self.scheduler
             .get_or_insert(&stream_id)

@@ -23,8 +23,8 @@ use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
     MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
-    MTLCommandQueue, MTLComputeCommandEncoder, MTLDevice, MTLEvent, MTLResourceOptions,
-    MTLSharedEvent, MTLSize,
+    MTLCommandQueue, MTLComputeCommandEncoder, MTLComputePipelineState, MTLDevice, MTLEvent,
+    MTLResourceOptions, MTLSharedEvent, MTLSize,
 };
 use std::cell::{RefCell, RefMut};
 use std::collections::VecDeque;
@@ -54,14 +54,17 @@ fn is_command_buffer_finished(cmd_buf: &ProtocolObject<dyn MTLCommandBuffer>) ->
 
 /// The pass a batch's command buffer has open.
 enum Pass {
-    Compute(Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>),
+    Compute {
+        encoder: Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>,
+        last_pipeline: Option<Retained<ProtocolObject<dyn MTLComputePipelineState>>>,
+    },
     Blit(Retained<ProtocolObject<dyn MTLBlitCommandEncoder>>),
 }
 
 impl Pass {
     fn end(self) {
         match self {
-            Pass::Compute(encoder) => encoder.endEncoding(),
+            Pass::Compute { encoder, .. } => encoder.endEncoding(),
             Pass::Blit(encoder) => encoder.endEncoding(),
         }
     }
@@ -148,17 +151,34 @@ impl Batch {
 
     /// The batch's compute pass, opened in place of whatever pass is open.
     pub fn compute(&mut self) -> &ProtocolObject<dyn MTLComputeCommandEncoder> {
-        if !matches!(self.pass, Some(Pass::Compute(_))) {
+        let (encoder, _) = self.compute_with_pipeline();
+        encoder
+    }
+
+    /// The batch's compute pass alongside its last bound pipeline state.
+    fn compute_with_pipeline(
+        &mut self,
+    ) -> (
+        &ProtocolObject<dyn MTLComputeCommandEncoder>,
+        &mut Option<Retained<ProtocolObject<dyn MTLComputePipelineState>>>,
+    ) {
+        if !matches!(self.pass, Some(Pass::Compute { .. })) {
             self.end_pass();
             let encoder = objc2::rc::autoreleasepool(|_| {
                 self.command_buffer
                     .computeCommandEncoder()
                     .expect("Failed to create compute command encoder")
             });
-            self.pass = Some(Pass::Compute(encoder));
+            self.pass = Some(Pass::Compute {
+                encoder,
+                last_pipeline: None,
+            });
         }
-        match &self.pass {
-            Some(Pass::Compute(encoder)) => encoder,
+        match &mut self.pass {
+            Some(Pass::Compute {
+                encoder,
+                last_pipeline,
+            }) => (encoder, last_pipeline),
             _ => unreachable!("the compute pass was opened above"),
         }
     }
@@ -422,8 +442,14 @@ impl MetalQueue {
         let info_index = bindings.buffers.len();
 
         let batch = self.batch();
-        let encoder = batch.compute();
-        encoder.setComputePipelineState(&kernel.pipeline);
+        let (encoder, last_pipeline) = batch.compute_with_pipeline();
+        let same_pipeline = last_pipeline
+            .as_ref()
+            .is_some_and(|prev| Retained::as_ptr(prev) == Retained::as_ptr(&kernel.pipeline));
+        if !same_pipeline {
+            encoder.setComputePipelineState(&kernel.pipeline);
+            *last_pipeline = Some(kernel.pipeline.clone());
+        }
         for (index, resource) in bindings.buffers.iter().enumerate() {
             // SAFETY: the resource is a live slice of its buffer, which the
             // batch's command buffer retains until it completes.

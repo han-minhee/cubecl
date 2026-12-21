@@ -2229,3 +2229,55 @@ pub(crate) fn shared_tile_product_kernel<
         ldk,
     )
 }
+
+#[cfg(feature = "amdgpu")]
+#[cube(launch)]
+fn f16_pair_reinterpret_to_f32(words: &[u32], out: &mut [Vector<f32, Const<2>>]) {
+    let i = ABSOLUTE_POS;
+    if i < words.len() {
+        let pair = Vector::<half::f16, Const<2>>::reinterpret(words[i]);
+        out[i] = Vector::<f32, Const<2>>::cast_from(pair);
+    }
+}
+
+#[cfg(feature = "amdgpu")]
+pub(crate) fn f16_pair_reinterpret_to_f32_kernel() -> impl CubeKernel {
+    let settings = KernelSettings::new(
+        *CubeDim::new_1d(32),
+        ExecutionMode::Unchecked,
+        AddressType::U32,
+    );
+    f16_pair_reinterpret_to_f32::F16PairReinterpretToF32::new(
+        settings,
+        device_properties(32),
+        Arc::new(TargetProperties::default()),
+        BufferCompilationArg { inplace: None },
+        BufferCompilationArg { inplace: None },
+    )
+}
+
+#[cfg(feature = "amdgpu")]
+#[cube(launch)]
+fn dp4a_accum(a: &[i32], b: &[i32], out: &mut [i32]) {
+    let i = ABSOLUTE_POS;
+    if i < a.len() {
+        out[i] = dp4a(a[i], b[i], out[i]);
+    }
+}
+
+#[cfg(feature = "amdgpu")]
+pub(crate) fn dp4a_accum_kernel() -> impl CubeKernel {
+    let settings = KernelSettings::new(
+        *CubeDim::new_1d(32),
+        ExecutionMode::Unchecked,
+        AddressType::U32,
+    );
+    dp4a_accum::Dp4aAccum::new(
+        settings,
+        device_properties(32),
+        Arc::new(TargetProperties::default()),
+        BufferCompilationArg { inplace: None },
+        BufferCompilationArg { inplace: None },
+        BufferCompilationArg { inplace: None },
+    )
+}

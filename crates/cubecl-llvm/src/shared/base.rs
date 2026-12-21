@@ -337,6 +337,7 @@ impl PlironCompiler {
         })?;
 
         ctx.set_target(LlvmTarget::AmdGpu);
+        ctx.set_aux_ty(arch.clone());
         ctx.set_grid_constants(false);
         ctx.set_shared_memory_size(0);
         ctx.set_plane_dim(plane_dim);

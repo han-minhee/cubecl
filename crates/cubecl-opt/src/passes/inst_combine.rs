@@ -1,15 +1,21 @@
 use cubecl_ir::{
     ContextExt as _, NamedRewrite,
-    dialect::math::{FAddOp, FMulOp, FNegOp, FSubOp, FmaOp},
-    interfaces::TypedExt as _,
+    dialect::{
+        general::ReinterpretCastOp,
+        math::{FAddOp, FMulOp, FNegOp, FSubOp, FmaOp},
+    },
+    interfaces::{MaybeSizedType, TypedExt as _},
     prelude::{Inserter as _, Rewriter as _, *},
     rewrite::MatchRewritePass,
     settings::FloatContraction,
     types::scalar::{Complex32Type, Complex64Type},
 };
+use pliron::r#type::type_cast;
 
 /// Combine a product and the add or subtract that consumes it into a single FMA operation,
-/// unless the kernel turned [float contraction](FloatContraction) off.
+/// unless the kernel turned [float contraction](FloatContraction) off, and simplify exact,
+/// bit-preserving chains (`fneg(fneg(x)) -> x` and chained non-pointer same-width
+/// `reinterpret_cast`).
 ///
 /// An add takes its left operand's product when both are lone products, else its right one,
 /// so which product fuses depends on operand order.
@@ -62,9 +68,46 @@ fn as_fma(ctx: &Context, op: Ptr<Operation>) -> Option<(FMulOp, Value, Negate)> 
     (!scalar.is::<Complex32Type>() && !scalar.is::<Complex64Type>()).then_some(candidate)
 }
 
+fn exact_size_bits(ctx: &Context, value: Value) -> Option<usize> {
+    let ty = value.get_type(ctx).deref(ctx);
+    type_cast::<dyn MaybeSizedType>(&*ty)?.size_bits(ctx)
+}
+
+/// Returns `x` when `op` is `fneg(fneg(x))`, which is bit-preserving for IEEE floats.
+fn as_double_fneg(ctx: &Context, op: Ptr<Operation>) -> Option<(FNegOp, Value)> {
+    let outer = op.as_op::<FNegOp>(ctx)?;
+    let inner = outer.input(ctx).defining_op()?.as_op::<FNegOp>(ctx)?;
+    Some((inner, inner.input(ctx)))
+}
+
+/// Returns `(inner, source, out_ty)` for chained non-pointer same-bit-width reinterpret casts.
+fn as_chained_reinterpret(
+    ctx: &Context,
+    op: Ptr<Operation>,
+) -> Option<(ReinterpretCastOp, Value, TypeHandle)> {
+    let outer = op.as_op::<ReinterpretCastOp>(ctx)?;
+    let mid = outer.input(ctx);
+    let inner = mid.defining_op()?.as_op::<ReinterpretCastOp>(ctx)?;
+    let src = inner.input(ctx);
+    let out_ty = outer.result_type(ctx);
+    if src.is_ptr(ctx) || mid.is_ptr(ctx) || outer.get_result(ctx).is_ptr(ctx) {
+        return None;
+    }
+    let src_bits = exact_size_bits(ctx, src)?;
+    let mid_bits = exact_size_bits(ctx, mid)?;
+    let out_bits = exact_size_bits(ctx, outer.get_result(ctx))?;
+    if src_bits == mid_bits && mid_bits == out_bits {
+        Some((inner, src, out_ty))
+    } else {
+        None
+    }
+}
+
 impl MatchRewrite for InstCombine {
     fn r#match(&mut self, ctx: &Context, op: Ptr<Operation>) -> bool {
-        ctx.float_contraction() == FloatContraction::Allowed && as_fma(ctx, op).is_some()
+        as_double_fneg(ctx, op).is_some()
+            || as_chained_reinterpret(ctx, op).is_some()
+            || (ctx.float_contraction() == FloatContraction::Allowed && as_fma(ctx, op).is_some())
     }
 
     fn rewrite(
@@ -73,6 +116,28 @@ impl MatchRewrite for InstCombine {
         rewriter: &mut MatchRewriter,
         op: Ptr<Operation>,
     ) -> Result<()> {
+        if let Some((inner, src)) = as_double_fneg(ctx, op) {
+            rewriter.replace_operation_with_values(ctx, op, vec![src]);
+            if inner.get_result(ctx).num_uses(ctx) == 0 {
+                rewriter.erase_operation(ctx, inner.get_operation());
+            }
+            return Ok(());
+        }
+
+        if let Some((inner, src, out_ty)) = as_chained_reinterpret(ctx, op) {
+            if out_ty == src.get_type(ctx) {
+                rewriter.replace_operation_with_values(ctx, op, vec![src]);
+            } else {
+                let collapsed = ReinterpretCastOp::new(ctx, out_ty, src);
+                rewriter.insert_op(ctx, &collapsed);
+                rewriter.replace_operation(ctx, op, collapsed.get_operation());
+            }
+            if inner.get_result(ctx).num_uses(ctx) == 0 {
+                rewriter.erase_operation(ctx, inner.get_operation());
+            }
+            return Ok(());
+        }
+
         let Some((mul, addend, negate)) = as_fma(ctx, op) else {
             return Ok(());
         };

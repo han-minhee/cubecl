@@ -25,8 +25,36 @@ use cubecl_core::{
     },
 };
 
+#[cfg(feature = "amdgpu")]
+fn supports_amdgpu_sdot4(ctx: &Context) -> bool {
+    use cubecl_core::ir::amd::{AMDArchitecture, GfxArch};
+    if ctx.target() != LlvmTarget::AmdGpu {
+        return false;
+    }
+    ctx.try_aux_ty::<GfxArch>().is_some_and(|arch| {
+        matches!(
+            arch.family(),
+            AMDArchitecture::GFX103
+                | AMDArchitecture::GFX11
+                | AMDArchitecture::GFX12
+                | AMDArchitecture::GFX908
+                | AMDArchitecture::GFX90A
+                | AMDArchitecture::GFX94
+        )
+    })
+}
+
 #[op_interface_impl]
 impl LowerOp for Dp4aOp {
+    fn should_lower(&self, ctx: &Context) -> bool {
+        #[cfg(feature = "amdgpu")]
+        if supports_amdgpu_sdot4(ctx) {
+            return false;
+        }
+        let _ = ctx;
+        true
+    }
+
     fn lower(&self, scope: &Scope) -> Vec<Value> {
         let ctx = scope.ctx();
         vec![expand_dp4a_polyfill(

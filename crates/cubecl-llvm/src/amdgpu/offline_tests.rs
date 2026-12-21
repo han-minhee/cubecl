@@ -3,8 +3,9 @@
 use crate::amdgpu::code_object::CodeObject;
 use crate::shared::offline_kernels::{
     Wait, bf16_math_kernel, byte_permutes_kernel, cdna_quantized_product_kernel,
-    cube_meeting_kernel, e4m3_decode_kernel, e4m3_encode_kernel, fence_poll_kernel,
-    fence_send_kernel, fragment_registers_kernel, keep_largest_kernel, manual_product_kernel,
+    cube_meeting_kernel, dp4a_accum_kernel, e4m3_decode_kernel, e4m3_encode_kernel,
+    f16_pair_reinterpret_to_f32_kernel, fence_poll_kernel, fence_send_kernel,
+    fragment_registers_kernel, keep_largest_kernel, manual_product_kernel,
     narrow_input_scale_kernel, nested_calls_with_source_kernel, peer_tally_kernel,
     pick_held_kernel, plane_moves_kernel, register_lines_kernel, relay_kernel, scale_held_kernel,
     scale_kernel, shared_tile_product_kernel, tally_kernel, tile_product_in_plane,
@@ -963,4 +964,26 @@ fn shared_wmma_tile_loads_vectorize_lds_on_gfx1151() {
             );
         }
     }
+}
+
+#[test]
+fn f16_pair_reinterpret_uses_hardware_cvt_on_gfx1151() {
+    let asm = asm_of(f16_pair_reinterpret_to_f32_kernel(), "gfx1151");
+    assert!(
+        asm.contains("v_cvt_f32_f16"),
+        "expected v_cvt_f32_f16 for f16x2 reinterpret:\n{asm}"
+    );
+}
+
+#[test]
+fn dp4a_accum_compiles_cleanly_on_gfx1151() {
+    let asm = asm_of(dp4a_accum_kernel(), "gfx1151");
+    assert!(
+        asm.contains("v_dot4") || asm.contains("v_mad_i32_i24") || asm.contains("v_mul"),
+        "unexpected dp4a lowering on gfx1151:\n{asm}"
+    );
+    assert!(
+        asm.contains("v_dot4_i32_i8") || asm.contains("v_dot4_i32_iu8"),
+        "expected native v_dot4 on gfx1151 (current asm):\n{asm}"
+    );
 }

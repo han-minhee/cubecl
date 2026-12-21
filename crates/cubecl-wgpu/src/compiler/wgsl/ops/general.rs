@@ -306,4 +306,28 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn f16_pair_reinterpret_uses_pack_unpack_builtins() {
+        use cubecl_ir::types::scalar::Float16Type;
+        use pliron::builtin::types::Signedness;
+        let mut ctx = Context::new();
+        let u32_ty = IntegerType::get(&ctx, 32, Signedness::Unsigned).to_handle();
+        let f16_ty = Float16Type::get(&ctx).to_handle();
+        let vec2_f16 = VectorType::get(&ctx, f16_ty, 2).to_handle();
+
+        let func_ty =
+            pliron::builtin::types::FunctionType::get(&ctx, vec![u32_ty, vec2_f16], vec![]);
+        let func = pliron::builtin::ops::FuncOp::new(&mut ctx, "t".try_into().unwrap(), func_ty);
+        let entry = func.get_entry_block(&ctx);
+        let arg_u32 = entry.deref(&ctx).get_argument(0);
+        let arg_vec = entry.deref(&ctx).get_argument(1);
+
+        let unpacked = fmt_f16_pair_reinterpret(&ctx, arg_u32, vec2_f16).unwrap();
+        assert!(unpacked.contains("unpack2x16float"), "{unpacked}");
+        assert!(unpacked.contains("vec2<f16>"), "{unpacked}");
+
+        let packed = fmt_f16_pair_reinterpret(&ctx, arg_vec, u32_ty).unwrap();
+        assert!(packed.contains("pack2x16float"), "{packed}");
+    }
 }

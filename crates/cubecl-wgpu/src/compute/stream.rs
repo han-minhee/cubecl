@@ -43,8 +43,198 @@ use cubecl_server::{
 };
 #[cfg(renderdoc)]
 use renderdoc::{RenderDoc, V100};
-use std::{future::Future, num::NonZero, pin::Pin, sync::Arc};
+use std::{
+    collections::VecDeque,
+    future::Future,
+    hash::{Hash, Hasher},
+    num::NonZero,
+    pin::Pin,
+    sync::Arc,
+};
 use wgpu::ComputePipeline;
+
+const BIND_GROUP_CACHE_CAP: usize = 256;
+
+trait PipelineIdentity {
+    fn pipeline_id(&self) -> usize;
+}
+
+impl PipelineIdentity for Arc<ComputePipeline> {
+    fn pipeline_id(&self) -> usize {
+        Arc::as_ptr(self) as usize
+    }
+}
+
+trait ResourceKey<B> {
+    fn eq_resource(&self, other: &(B, u64, u64)) -> bool;
+    fn hash_resource<H: Hasher>(&self, state: &mut H);
+}
+
+impl<B: Eq + Hash> ResourceKey<B> for (B, u64, u64) {
+    fn eq_resource(&self, other: &(B, u64, u64)) -> bool {
+        self == other
+    }
+
+    fn hash_resource<H: Hasher>(&self, state: &mut H) {
+        self.hash(state);
+    }
+}
+
+impl ResourceKey<wgpu::Buffer> for WgpuResource {
+    fn eq_resource(&self, other: &(wgpu::Buffer, u64, u64)) -> bool {
+        self.buffer == other.0 && self.offset == other.1 && self.size.next_multiple_of(4) == other.2
+    }
+
+    fn hash_resource<H: Hasher>(&self, state: &mut H) {
+        self.buffer.hash(state);
+        self.offset.hash(state);
+        self.size.next_multiple_of(4).hash(state);
+    }
+}
+
+#[derive(Debug)]
+struct BindGroupKey<P, B> {
+    pipeline: P,
+    resources: Vec<(B, u64, u64)>,
+}
+
+impl<P: PipelineIdentity, B: PartialEq> PartialEq for BindGroupKey<P, B> {
+    fn eq(&self, other: &Self) -> bool {
+        self.pipeline.pipeline_id() == other.pipeline.pipeline_id()
+            && self.resources == other.resources
+    }
+}
+
+impl<P: PipelineIdentity, B: Eq> Eq for BindGroupKey<P, B> {}
+
+impl<P: PipelineIdentity, B: Eq + Hash> Hash for BindGroupKey<P, B> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.pipeline.pipeline_id().hash(state);
+        self.resources.len().hash(state);
+        for r in &self.resources {
+            r.hash_resource(state);
+        }
+    }
+}
+
+struct BindGroupLookup<'a, R> {
+    pipeline_id: usize,
+    resources: &'a [R],
+}
+
+impl<R> BindGroupLookup<'_, R> {
+    fn hash_with<B, H: Hasher>(&self, state: &mut H)
+    where
+        R: ResourceKey<B>,
+    {
+        self.pipeline_id.hash(state);
+        self.resources.len().hash(state);
+        for r in self.resources {
+            r.hash_resource(state);
+        }
+    }
+}
+
+impl<B: Eq + Hash> Hash for BindGroupLookup<'_, (B, u64, u64)> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.hash_with::<B, H>(state);
+    }
+}
+
+impl Hash for BindGroupLookup<'_, WgpuResource> {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.hash_with::<wgpu::Buffer, H>(state);
+    }
+}
+
+impl<P: PipelineIdentity, B: Eq, R: ResourceKey<B>> hashbrown::Equivalent<Arc<BindGroupKey<P, B>>>
+    for BindGroupLookup<'_, R>
+{
+    fn equivalent(&self, key: &Arc<BindGroupKey<P, B>>) -> bool {
+        self.pipeline_id == key.pipeline.pipeline_id()
+            && self.resources.len() == key.resources.len()
+            && self
+                .resources
+                .iter()
+                .zip(key.resources.iter())
+                .all(|(lhs, rhs)| lhs.eq_resource(rhs))
+    }
+}
+
+#[derive(Debug)]
+struct RawBindGroupCache<P, B, V> {
+    entries: hashbrown::HashMap<Arc<BindGroupKey<P, B>>, V>,
+    order: VecDeque<Arc<BindGroupKey<P, B>>>,
+    cap: usize,
+    dealloc_gen: u64,
+}
+
+impl<P, B, V> Default for RawBindGroupCache<P, B, V> {
+    fn default() -> Self {
+        Self::with_capacity(BIND_GROUP_CACHE_CAP)
+    }
+}
+
+impl<P, B, V> RawBindGroupCache<P, B, V> {
+    fn with_capacity(cap: usize) -> Self {
+        Self {
+            entries: hashbrown::HashMap::new(),
+            order: VecDeque::new(),
+            cap,
+            dealloc_gen: 0,
+        }
+    }
+
+    fn sync_dealloc_gen(&mut self, dealloc_gen: u64) {
+        if dealloc_gen != self.dealloc_gen {
+            self.clear();
+            self.dealloc_gen = dealloc_gen;
+        }
+    }
+
+    fn clear(&mut self) {
+        self.entries.clear();
+        self.order.clear();
+    }
+}
+
+impl<P: PipelineIdentity, B: Eq + Hash, V> RawBindGroupCache<P, B, V> {
+    fn get<R>(&self, pipeline: &P, resources: &[R]) -> Option<&V>
+    where
+        R: ResourceKey<B>,
+        for<'a> BindGroupLookup<'a, R>: Hash,
+    {
+        let lookup = BindGroupLookup {
+            pipeline_id: pipeline.pipeline_id(),
+            resources,
+        };
+        self.entries.get(&lookup)
+    }
+
+    fn insert(&mut self, pipeline: P, resources: Vec<(B, u64, u64)>, value: V) {
+        if self.cap == 0 {
+            return;
+        }
+        let key = Arc::new(BindGroupKey {
+            pipeline,
+            resources,
+        });
+        if let Some(slot) = self.entries.get_mut(&key) {
+            *slot = value;
+            return;
+        }
+        while self.entries.len() >= self.cap {
+            let Some(oldest) = self.order.pop_front() else {
+                break;
+            };
+            self.entries.remove(&oldest);
+        }
+        self.order.push_back(key.clone());
+        self.entries.insert(key, value);
+    }
+}
+
+type BindGroupCache = RawBindGroupCache<Arc<ComputePipeline>, wgpu::Buffer, wgpu::BindGroup>;
 
 #[cfg(renderdoc)]
 thread_local! {
@@ -89,6 +279,10 @@ pub struct WgpuStream {
     /// Whether the device is poisoned, shared with every other stream on the device.
     poison: PoisonWatch,
     compute_pass: Option<wgpu::ComputePass<'static>>,
+    /// Pipeline currently bound on `compute_pass`; reset whenever `compute_pass` is dropped.
+    last_pipeline: Option<Arc<ComputePipeline>>,
+    /// Bounded FIFO cache of recently bound `wgpu::BindGroup` objects for non-shared launches.
+    bind_group_cache: BindGroupCache,
     timings: Timings,
     tasks_count: usize,
     tasks_max: usize,
@@ -162,10 +356,12 @@ impl StreamRelocator for WgpuStream {
             submitted,
         );
         self.memory.relocate(&mut copier, reason, failures);
+        self.clear_bind_group_cache();
     }
 
     fn cleanup_memory(&mut self, failures: &mut ErrorGraph) {
         self.memory.cleanup(Cleanup::Explicit, failures);
+        self.clear_bind_group_cache();
     }
 }
 
@@ -226,6 +422,8 @@ impl WgpuStream {
             memory,
             auxiliary,
             compute_pass: None,
+            last_pipeline: None,
+            bind_group_cache: BindGroupCache::default(),
             timings,
             encoder: {
                 device.create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -375,9 +573,17 @@ impl WgpuStream {
                 }
                 // Drain into the stream's pending pins; the handle returns its buffer to the
                 // server pool when it drops at the end of this arm.
+                let cacheable = shared_inputs.is_empty();
                 self.shared_bindings.append(&mut shared_inputs);
                 let (resources, custom_handles, addresses) = resources.into_resources(self);
-                self.register_pipeline(pipeline, &resources, &custom_handles, addresses, &count);
+                self.register_pipeline(
+                    pipeline,
+                    &resources,
+                    &custom_handles,
+                    addresses,
+                    &count,
+                    cacheable,
+                );
             }
         }
     }
@@ -392,12 +598,17 @@ impl WgpuStream {
     /// # Returns
     ///
     /// A [Result] containing a vector of [Bytes] with the copied data, or an [`IoError`] if any copy fails.
+    pub(crate) fn clear_bind_group_cache(&mut self) {
+        self.bind_group_cache.clear();
+    }
+
     pub fn read_resources(
         &mut self,
         descriptors: Vec<(WgpuResource, Shape, usize)>,
         stream_id: StreamId,
     ) -> DynFut<Result<Vec<Bytes>, ServerError>> {
         self.compute_pass = None;
+        self.last_pipeline = None;
         let mut staging_info = Vec::with_capacity(descriptors.len());
         let mut callbacks = Vec::with_capacity(descriptors.len());
 
@@ -561,6 +772,7 @@ impl WgpuStream {
             }
             Timings::Device(query) => {
                 self.compute_pass = None;
+                self.last_pipeline = None;
                 let token = query.start_profile();
                 Ok(token)
             }
@@ -601,6 +813,7 @@ impl WgpuStream {
             Timings::Device(..) => {
                 let poll = self.poll.start_polling();
                 self.compute_pass = None;
+                self.last_pipeline = None;
 
                 // Submit commands needed for profiling.
                 let readback = {
@@ -902,6 +1115,7 @@ impl WgpuStream {
 
         // End the current compute pass.
         self.compute_pass = None;
+        self.last_pipeline = None;
 
         // Submit the pending actions to the queue. This will _first_ submit the
         // pending uniforms copy operations, then the main tasks.
@@ -1071,11 +1285,9 @@ impl WgpuStream {
         // Consecutive tasks often share a pipeline (decode loops); skip the
         // redundant `set_pipeline`. Pass state does not survive a flush, so
         // the tracking resets whenever the pass was closed.
-        let mut last_pipeline: Option<&Arc<ComputePipeline>> = None;
-
         for task in graph.tasks.iter() {
             if self.compute_pass.is_none() {
-                last_pipeline = None;
+                self.last_pipeline = None;
             }
             let pass = Self::current_pass(
                 &mut self.compute_pass,
@@ -1084,9 +1296,13 @@ impl WgpuStream {
                 &self.device,
             );
 
-            if !last_pipeline.is_some_and(|prev| Arc::ptr_eq(prev, &task.pipeline)) {
+            if !self
+                .last_pipeline
+                .as_ref()
+                .is_some_and(|prev| Arc::ptr_eq(prev, &task.pipeline))
+            {
                 pass.set_pipeline(&task.pipeline);
-                last_pipeline = Some(&task.pipeline);
+                self.last_pipeline = Some(task.pipeline.clone());
             }
             if let Some(bind_group) = &task.bind_group {
                 pass.set_bind_group(0, bind_group, &[]);
@@ -1114,6 +1330,9 @@ impl WgpuStream {
             self.tasks_count += 1;
             self.flush_if_needed();
         }
+        if self.compute_pass.is_none() {
+            self.last_pipeline = None;
+        }
     }
 
     fn register_pipeline(
@@ -1123,20 +1342,63 @@ impl WgpuStream {
         custom_resources: &[WgpuResource],
         addresses: Option<Addresses>,
         dispatch: &CubeCount,
+        cacheable: bool,
     ) {
         if dispatch.is_empty() {
             return;
         }
 
-        let entries = resources
-            .iter()
-            .enumerate()
-            .map(|(i, r)| wgpu::BindGroupEntry {
-                binding: i as u32,
-                resource: r.as_wgpu_bind_resource(),
-            })
-            .collect::<Vec<_>>();
+        let dealloc_gen = self.memory.storage().dealloc_gen();
+        self.bind_group_cache.sync_dealloc_gen(dealloc_gen);
 
+        let bind_group = if resources.is_empty() {
+            None
+        } else if cacheable {
+            if let Some(cached) = self.bind_group_cache.get(&pipeline, resources) {
+                Some(cached.clone())
+            } else {
+                let entries = resources
+                    .iter()
+                    .enumerate()
+                    .map(|(i, r)| wgpu::BindGroupEntry {
+                        binding: i as u32,
+                        resource: r.as_wgpu_bind_resource(),
+                    })
+                    .collect::<Vec<_>>();
+                let group_layout = pipeline.get_bind_group_layout(0);
+                let created = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: None,
+                    layout: &group_layout,
+                    entries: &entries,
+                });
+                let key_resources = resources
+                    .iter()
+                    .map(|r| (r.buffer.clone(), r.offset, r.size.next_multiple_of(4)))
+                    .collect();
+                self.bind_group_cache
+                    .insert(pipeline.clone(), key_resources, created.clone());
+                Some(created)
+            }
+        } else {
+            let entries = resources
+                .iter()
+                .enumerate()
+                .map(|(i, r)| wgpu::BindGroupEntry {
+                    binding: i as u32,
+                    resource: r.as_wgpu_bind_resource(),
+                })
+                .collect::<Vec<_>>();
+            let group_layout = pipeline.get_bind_group_layout(0);
+            Some(self.device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: None,
+                layout: &group_layout,
+                entries: &entries,
+            }))
+        };
+
+        if self.compute_pass.is_none() {
+            self.last_pipeline = None;
+        }
         let pass = Self::current_pass(
             &mut self.compute_pass,
             &mut self.timings,
@@ -1146,17 +1408,17 @@ impl WgpuStream {
 
         self.tasks_count += 1;
 
-        pass.set_pipeline(&pipeline);
+        if !self
+            .last_pipeline
+            .as_ref()
+            .is_some_and(|prev| Arc::ptr_eq(prev, &pipeline))
+        {
+            pass.set_pipeline(&pipeline);
+            self.last_pipeline = Some(pipeline);
+        }
 
-        if !resources.is_empty() {
-            let group_layout = pipeline.get_bind_group_layout(0);
-            let bind_group = self.device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: None,
-                layout: &group_layout,
-                entries: &entries,
-            });
-
-            pass.set_bind_group(0, &bind_group, &[]);
+        if let Some(bind_group) = &bind_group {
+            pass.set_bind_group(0, bind_group, &[]);
         }
 
         if let Some(addresses) = addresses {
@@ -1275,3 +1537,50 @@ mod __submission_load_wasm {
 use __submission_load::*;
 #[cfg(target_family = "wasm")]
 use __submission_load_wasm::*;
+
+#[cfg(test)]
+mod bind_group_cache_tests {
+    use super::*;
+
+    impl PipelineIdentity for usize {
+        fn pipeline_id(&self) -> usize {
+            *self
+        }
+    }
+
+    #[test]
+    fn hits_evicts_fifo_and_clears_on_dealloc_gen() {
+        let mut cache: RawBindGroupCache<usize, u64, u32> = RawBindGroupCache::with_capacity(2);
+        cache.insert(1, vec![(10, 0, 16)], 100);
+        cache.insert(2, vec![(20, 4, 32)], 200);
+        assert_eq!(cache.get(&1, &[(10, 0, 16)]), Some(&100));
+        assert_eq!(cache.get(&1, &[(10, 0, 20)]), None);
+        assert_eq!(cache.get(&2, &[(20, 4, 32)]), Some(&200));
+
+        // FIFO eviction removes key (1, ...).
+        cache.insert(3, vec![(30, 0, 8)], 300);
+        assert_eq!(cache.get(&1, &[(10, 0, 16)]), None);
+        assert_eq!(cache.get(&2, &[(20, 4, 32)]), Some(&200));
+        assert_eq!(cache.get(&3, &[(30, 0, 8)]), Some(&300));
+
+        // Updating an existing key preserves capacity and order.
+        cache.insert(2, vec![(20, 4, 32)], 201);
+        assert_eq!(cache.get(&2, &[(20, 4, 32)]), Some(&201));
+        assert_eq!(cache.entries.len(), 2);
+
+        // Changing dealloc_gen clears cached entries immediately.
+        cache.sync_dealloc_gen(1);
+        assert_eq!(cache.entries.len(), 0);
+        assert_eq!(cache.get(&2, &[(20, 4, 32)]), None);
+        assert_eq!(cache.get(&3, &[(30, 0, 8)]), None);
+    }
+
+    #[test]
+    fn different_pipeline_ids_do_not_collide() {
+        let mut cache: RawBindGroupCache<usize, u64, u32> = RawBindGroupCache::with_capacity(4);
+        cache.insert(1, vec![(10, 0, 16)], 11);
+        cache.insert(2, vec![(10, 0, 16)], 22);
+        assert_eq!(cache.get(&1, &[(10, 0, 16)]), Some(&11));
+        assert_eq!(cache.get(&2, &[(10, 0, 16)]), Some(&22));
+    }
+}
