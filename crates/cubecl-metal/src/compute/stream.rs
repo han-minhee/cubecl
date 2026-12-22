@@ -52,11 +52,13 @@ fn is_command_buffer_finished(cmd_buf: &ProtocolObject<dyn MTLCommandBuffer>) ->
     )
 }
 
+type BoundPipeline = Option<Retained<ProtocolObject<dyn MTLComputePipelineState>>>;
+
 /// The pass a batch's command buffer has open.
 enum Pass {
     Compute {
         encoder: Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>,
-        last_pipeline: Option<Retained<ProtocolObject<dyn MTLComputePipelineState>>>,
+        last_pipeline: BoundPipeline,
     },
     Blit(Retained<ProtocolObject<dyn MTLBlitCommandEncoder>>),
 }
@@ -160,7 +162,7 @@ impl Batch {
         &mut self,
     ) -> (
         &ProtocolObject<dyn MTLComputeCommandEncoder>,
-        &mut Option<Retained<ProtocolObject<dyn MTLComputePipelineState>>>,
+        &mut BoundPipeline,
     ) {
         if !matches!(self.pass, Some(Pass::Compute { .. })) {
             self.end_pass();
