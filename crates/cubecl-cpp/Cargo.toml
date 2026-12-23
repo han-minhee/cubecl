@@ -5,9 +5,9 @@ description = "CPP transpiler for CubeCL"
 edition.workspace = true
 keywords = ["cpp", "gpu", "cuda", "hip", "metal"]
 license.workspace = true
-name = "cubecl-cpp"
+name = "dubu-cubecl-cpp"
 readme.workspace = true
-repository = "https://github.com/tracel-ai/cubecl/tree/main/crates/cubecl-cpp"
+repository = "https://github.com/han-minhee/cubecl/tree/dubu/crates/cubecl-cpp"
 rust-version.workspace = true
 version.workspace = true
 
@@ -60,3 +60,6 @@ thiserror = { workspace = true }
 cubecl-core = { workspace = true, default-features = true, features = [
     "export_tests",
 ] }
+
+[lib]
+name = "cubecl_cpp"

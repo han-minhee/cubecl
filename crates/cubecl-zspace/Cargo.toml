@@ -1,4 +1,5 @@
 [package]
+repository = "https://github.com/han-minhee/cubecl/tree/dubu/crates/cubecl-zspace"
 authors = [
     "nathanielsimard <nathaniel.simard.42@gmail.com>",
     "louisfd <louisfd94@gmail.com>",
@@ -8,7 +9,7 @@ authors = [
 categories = ["science", "mathematics", "algorithms"]
 description = "CubeCL ZSpace Library."
 keywords = []
-name = "cubecl-zspace"
+name = "dubu-cubecl-zspace"
 
 edition.workspace = true
 license.workspace = true
@@ -28,3 +29,6 @@ std = []
 [dependencies]
 serde = { workspace = true }
 smallvec = { workspace = true, features = ["serde"] }
+
+[lib]
+name = "cubecl_zspace"

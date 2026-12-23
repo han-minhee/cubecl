@@ -1,3 +1,10 @@
+# Dubu's CubeCL fork
+
+This branch packages the CubeCL runtime and compilers for Dubu under the
+`dubu-cubecl` prefix. Rust crate names remain unchanged. See the
+[release guide](https://github.com/han-minhee/cubecl/blob/dubu/DUBU.md) for the source revision and verification steps.
+The upstream documentation follows.
+
 <div align="center">
   <img src="assets/cubecl-symbol-gradient.svg" alt="The CubeCL logo" height="200"/>
   <br /><br />

@@ -8,9 +8,9 @@ description = "CubeCL core create"
 edition.workspace = true
 keywords = []
 license.workspace = true
-name = "cubecl-core"
+name = "dubu-cubecl-core"
 readme.workspace = true
-repository = "https://github.com/tracel-ai/cubecl/tree/main/crates/cubecl-core"
+repository = "https://github.com/han-minhee/cubecl/tree/dubu/crates/cubecl-core"
 rust-version.workspace = true
 version.workspace = true
 
@@ -80,3 +80,6 @@ pliron = { workspace = true }
 [dev-dependencies]
 test-log = { workspace = true, features = ["trace"] }
 trybuild = "1"
+
+[lib]
+name = "cubecl_core"

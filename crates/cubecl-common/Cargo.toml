@@ -8,9 +8,9 @@ description = "Common crate for CubeCL"
 edition.workspace = true
 keywords = ["gpu", "cuda", "wgpu"]
 license.workspace = true
-name = "cubecl-common"
-readme.workspace = true
-repository = "https://github.com/tracel-ai/cubecl/tree/main/crates/cubecl-common"
+name = "dubu-cubecl-common"
+readme = "README.md"
+repository = "https://github.com/han-minhee/cubecl/tree/dubu/crates/cubecl-common"
 rust-version.workspace = true
 version.workspace = true
 
@@ -156,3 +156,6 @@ tokio = { workspace = true, default-features = false, features = [
 [[bench]]
 harness = false
 name = "device_handle"
+
+[lib]
+name = "cubecl_common"

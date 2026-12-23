@@ -8,13 +8,14 @@ description = "Internal procedural macros for CubeCL"
 edition.workspace = true
 keywords = []
 license.workspace = true
-name = "cubecl-macros-internal"
-readme.workspace = true
-repository = "https://github.com/tracel-ai/cubecl/tree/main/crates/cubecl-macros-internal"
+name = "dubu-cubecl-macros-internal"
+readme = "README.md"
+repository = "https://github.com/han-minhee/cubecl/tree/dubu/crates/cubecl-macros-internal"
 rust-version.workspace = true
 version.workspace = true
 
 [lib]
+name = "cubecl_macros_internal"
 proc-macro = true
 
 

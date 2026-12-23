@@ -5,9 +5,9 @@ description = "Toolkit for implementing a CubeCL runtime: memory pools, streams,
 edition.workspace = true
 keywords = ["deep-learning", "machine-learning", "data"]
 license.workspace = true
-name = "cubecl-server"
-readme.workspace = true
-repository = "https://github.com/tracel-ai/cubecl/tree/main/crates/cubecl-server"
+name = "dubu-cubecl-server"
+readme = "README.md"
+repository = "https://github.com/han-minhee/cubecl/tree/dubu/crates/cubecl-server"
 rust-version.workspace = true
 version.workspace = true
 
@@ -84,3 +84,6 @@ name = "dynamic"
 [[bench]]
 harness = false
 name = "write_scope"
+
+[lib]
+name = "cubecl_server"

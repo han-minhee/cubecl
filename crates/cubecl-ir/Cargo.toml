@@ -8,9 +8,9 @@ description = "Intermediate representation for CubeCL"
 edition.workspace = true
 keywords = []
 license.workspace = true
-name = "cubecl-ir"
-readme.workspace = true
-repository = "https://github.com/tracel-ai/cubecl/tree/main/crates/cubecl-ir"
+name = "dubu-cubecl-ir"
+readme = "README.md"
+repository = "https://github.com/han-minhee/cubecl/tree/dubu/crates/cubecl-ir"
 rust-version.workspace = true
 version.workspace = true
 
@@ -58,3 +58,6 @@ portable-atomic = { workspace = true }
 
 [dev-dependencies]
 ciborium = { workspace = true, features = ["std"] }
+
+[lib]
+name = "cubecl_ir"

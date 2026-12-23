@@ -1041,224 +1041,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "cubecl"
-version = "0.12.0-pre.4"
-dependencies = [
- "cubecl-core",
- "cubecl-cpu",
- "cubecl-cuda",
- "cubecl-environment",
- "cubecl-hip",
- "cubecl-ir",
- "cubecl-metal",
- "cubecl-runtime",
- "cubecl-server",
- "cubecl-std",
- "cubecl-tile",
- "cubecl-wgpu",
- "half",
-]
-
-[[package]]
-name = "cubecl-common"
-version = "0.12.0-pre.4"
-dependencies = [
- "async-channel",
- "backtrace",
- "bytemuck",
- "bytes",
- "cfg-if",
- "cfg_aliases",
- "criterion",
- "derive-new",
- "derive_more",
- "embassy-futures",
- "embassy-time",
- "float8",
- "foldhash 0.2.0",
- "futures-lite",
- "half",
- "hashbrown 0.17.1",
- "libc",
- "log",
- "num-traits",
- "oneshot",
- "parking_lot",
- "portable-atomic",
- "portable-atomic-util",
- "rand 0.10.2",
- "rmp-serde",
- "serde",
- "serde_bytes",
- "serde_json",
- "spin",
- "tempfile",
- "test-log",
- "tokio",
- "tynm",
- "wasm-bindgen-futures",
- "web-time",
- "xxhash-rust",
-]
-
-[[package]]
-name = "cubecl-core"
-version = "0.12.0-pre.4"
-dependencies = [
- "bitflags 2.13.2",
- "bytemuck",
- "cubecl-common",
- "cubecl-environment",
- "cubecl-ir",
- "cubecl-macros",
- "cubecl-runtime",
- "cubecl-zspace",
- "derive-new",
- "derive_more",
- "float-ord",
- "half",
- "hashbrown 0.17.1",
- "itertools 0.15.0",
- "log",
- "num-complex",
- "num-traits",
- "paste",
- "pliron",
- "sanitize-filename",
- "serde",
- "serde_json",
- "tempfile",
- "test-log",
- "trybuild",
- "variadics_please",
-]
-
-[[package]]
-name = "cubecl-cpp"
-version = "0.12.0-pre.4"
-dependencies = [
- "bytemuck",
- "cubecl-common",
- "cubecl-core",
- "cubecl-opt",
- "cubecl-runtime",
- "derive-new",
- "derive_more",
- "half",
- "itertools 0.15.0",
- "log",
- "num-traits",
- "paste",
- "pliron",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "cubecl-cpu"
-version = "0.12.0-pre.4"
-dependencies = [
- "bytemuck",
- "ciborium",
- "crossbeam-utils",
- "cubecl-common",
- "cubecl-core",
- "cubecl-environment",
- "cubecl-llvm",
- "cubecl-server",
- "cubecl-std",
- "derive-new",
- "half",
- "libc",
- "log",
- "paste",
- "pliron",
- "spin",
- "sysinfo",
- "test-log",
- "winapi",
-]
-
-[[package]]
-name = "cubecl-cuda"
-version = "0.12.0-pre.4"
-dependencies = [
- "bytemuck",
- "cubecl-common",
- "cubecl-core",
- "cubecl-cpp",
- "cubecl-environment",
- "cubecl-llvm",
- "cubecl-monitoring",
- "cubecl-server",
- "cubecl-std",
- "cudarc",
- "derive-new",
- "half",
- "log",
- "paste",
- "serde",
- "test-log",
-]
-
-[[package]]
-name = "cubecl-environment"
-version = "0.12.0-pre.4"
-dependencies = [
- "branches",
- "buildid",
- "cfg-if",
- "cfg_aliases",
- "ciborium",
- "criterion",
- "cubecl-common",
- "etcetera",
- "hashbrown 0.17.1",
- "js-sys",
- "log",
- "rusqlite",
- "serde",
- "serde_json",
- "serial_test",
- "tempfile",
- "test-log",
- "toml",
- "turso",
- "wasm-bindgen",
- "wasm-bindgen-futures",
- "wasm-bindgen-test",
- "web-sys",
- "xxhash-rust",
-]
-
-[[package]]
 name = "cubecl-example"
 version = "0.12.0-pre.4"
 dependencies = [
- "cubecl",
-]
-
-[[package]]
-name = "cubecl-hip"
-version = "0.12.0-pre.4"
-dependencies = [
- "bytemuck",
- "cubecl-common",
- "cubecl-core",
- "cubecl-cpp",
- "cubecl-environment",
- "cubecl-hip-sys",
- "cubecl-llvm",
- "cubecl-monitoring",
- "cubecl-server",
- "cubecl-std",
- "derive-new",
- "half",
- "libloading 0.8.9",
- "log",
- "paste",
- "serde",
- "test-log",
- "thiserror 2.0.21",
+ "dubu-cubecl",
 ]
 
 [[package]]
@@ -1279,321 +1065,16 @@ dependencies = [
  "ansi-to-tui",
  "ciborium",
  "clap",
- "cubecl-common",
- "cubecl-environment",
- "cubecl-runtime",
- "cubecl-server",
+ "dubu-cubecl-common",
+ "dubu-cubecl-environment",
+ "dubu-cubecl-runtime",
+ "dubu-cubecl-server",
  "ratatui",
  "semver",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror 2.0.21",
-]
-
-[[package]]
-name = "cubecl-ir"
-version = "0.12.0-pre.4"
-dependencies = [
- "bumpalo",
- "ciborium",
- "cubecl-common",
- "cubecl-macros-internal",
- "derive-new",
- "derive_more",
- "float-ord",
- "foldhash 0.2.0",
- "half",
- "hashbrown 0.17.1",
- "internment",
- "itertools 0.15.0",
- "num-complex",
- "num-integer",
- "num-traits",
- "pliron",
- "pliron-spirv",
- "portable-atomic",
- "rustc_apfloat",
- "serde",
- "smallvec",
- "spin",
- "thiserror 2.0.21",
- "variadics_please",
-]
-
-[[package]]
-name = "cubecl-llvm"
-version = "0.12.0-pre.4"
-dependencies = [
- "cc",
- "cubecl-common",
- "cubecl-core",
- "cubecl-opt",
- "cubecl-runtime",
- "derive-new",
- "half",
- "llvm-sys",
- "log",
- "pliron",
- "pliron-llvm",
- "thiserror 2.0.21",
- "tracel-llvm-bundler",
-]
-
-[[package]]
-name = "cubecl-macros"
-version = "0.12.0-pre.4"
-dependencies = [
- "darling 0.24.1",
- "derive_more",
- "ident_case",
- "inflections",
- "itertools 0.15.0",
- "prettyplease 0.3.0",
- "proc-macro2",
- "quote",
- "syn 3.0.9",
-]
-
-[[package]]
-name = "cubecl-macros-internal"
-version = "0.12.0-pre.4"
-dependencies = [
- "darling 0.24.1",
- "inflections",
- "proc-macro2",
- "quote",
- "syn 3.0.9",
-]
-
-[[package]]
-name = "cubecl-metal"
-version = "0.12.0-pre.4"
-dependencies = [
- "block2",
- "bytemuck",
- "cubecl-common",
- "cubecl-core",
- "cubecl-cpp",
- "cubecl-ir",
- "cubecl-monitoring",
- "cubecl-server",
- "cubecl-std",
- "derive-new",
- "half",
- "hashbrown 0.17.1",
- "libc",
- "log",
- "objc2",
- "objc2-foundation",
- "objc2-metal",
- "paste",
- "serde",
- "test-log",
-]
-
-[[package]]
-name = "cubecl-monitoring"
-version = "0.12.0-pre.4"
-dependencies = [
- "cfg_aliases",
- "cubecl-ir",
- "nvml-wrapper",
- "objc2-core-foundation",
- "objc2-io-kit",
- "tempfile",
- "windows-sys 0.61.2",
-]
-
-[[package]]
-name = "cubecl-opt"
-version = "0.12.0-pre.4"
-dependencies = [
- "cubecl-common",
- "cubecl-ir",
- "derive-new",
- "derive_more",
- "downcast-rs",
- "env_logger",
- "expect-test",
- "foldhash 0.2.0",
- "hashbrown 0.17.1",
- "hi_sparse_bitset",
- "itertools 0.15.0",
- "log",
- "pliron",
- "smallvec",
- "test-log",
- "thiserror 2.0.21",
-]
-
-[[package]]
-name = "cubecl-runtime"
-version = "0.12.0-pre.4"
-dependencies = [
- "bytemuck",
- "cfg-if",
- "cfg_aliases",
- "cubecl-common",
- "cubecl-environment",
- "cubecl-ir",
- "cubecl-monitoring",
- "cubecl-zspace",
- "derive-new",
- "derive_more",
- "foldhash 0.2.0",
- "futures-util",
- "hashbrown 0.17.1",
- "itertools 0.15.0",
- "log",
- "md-5",
- "num-traits",
- "pliron",
- "rand 0.10.2",
- "serde",
- "serde_json",
- "serial_test",
- "smallvec",
- "tempfile",
- "test-log",
- "thiserror 2.0.21",
- "toml",
- "tracy-client",
- "wasm-bindgen-futures",
-]
-
-[[package]]
-name = "cubecl-server"
-version = "0.12.0-pre.4"
-dependencies = [
- "bytemuck",
- "cfg-if",
- "cfg_aliases",
- "ciborium",
- "cubecl-common",
- "cubecl-environment",
- "cubecl-ir",
- "cubecl-runtime",
- "cubecl-zspace",
- "derive-new",
- "derive_more",
- "foldhash 0.2.0",
- "futures-util",
- "hashbrown 0.17.1",
- "itertools 0.15.0",
- "log",
- "pliron",
- "rand 0.10.2",
- "serde",
- "serde_json",
- "serial_test",
- "smallvec",
- "tempfile",
- "test-log",
- "thiserror 2.0.21",
- "tracy-client",
-]
-
-[[package]]
-name = "cubecl-spirv"
-version = "0.12.0-pre.4"
-dependencies = [
- "bitflags 2.13.2",
- "cubecl-common",
- "cubecl-core",
- "cubecl-ir",
- "cubecl-opt",
- "cubecl-runtime",
- "half",
- "hashbrown 0.17.1",
- "itertools 0.15.0",
- "log",
- "paste",
- "pliron",
- "pliron-spirv",
- "serde",
- "tracel-rspirv",
-]
-
-[[package]]
-name = "cubecl-std"
-version = "0.12.0-pre.4"
-dependencies = [
- "approx",
- "cubecl-common",
- "cubecl-core",
- "cubecl-runtime",
- "half",
- "num-traits",
- "paste",
- "serde",
- "spin",
- "test-log",
- "variadics_please",
-]
-
-[[package]]
-name = "cubecl-tile"
-version = "0.12.0-pre.4"
-dependencies = [
- "bytemuck",
- "cubecl",
- "cubecl-common",
- "cubecl-core",
- "cubecl-ir",
- "cubecl-std",
- "half",
- "hashbrown 0.17.1",
- "pliron",
- "rand 0.10.2",
- "serde",
-]
-
-[[package]]
-name = "cubecl-wgpu"
-version = "0.12.0-pre.4"
-dependencies = [
- "ash",
- "bytemuck",
- "cfg-if",
- "cfg_aliases",
- "cubecl-common",
- "cubecl-core",
- "cubecl-cpp",
- "cubecl-environment",
- "cubecl-ir",
- "cubecl-monitoring",
- "cubecl-opt",
- "cubecl-server",
- "cubecl-spirv",
- "cubecl-std",
- "derive-new",
- "derive_more",
- "half",
- "hashbrown 0.17.1",
- "itertools 0.15.0",
- "log",
- "objc2",
- "objc2-foundation",
- "objc2-metal",
- "paste",
- "pliron",
- "renderdoc",
- "test-log",
- "thiserror 2.0.21",
- "tracel-ash",
- "tracy-client",
- "wasm-bindgen-futures",
- "wgpu",
- "wgpu-hal",
-]
-
-[[package]]
-name = "cubecl-zspace"
-version = "0.12.0-pre.4"
-dependencies = [
- "serde",
- "smallvec",
 ]
 
 [[package]]
@@ -1749,14 +1230,14 @@ dependencies = [
 name = "device_identity"
 version = "0.12.0-pre.4"
 dependencies = [
- "cubecl",
+ "dubu-cubecl",
 ]
 
 [[package]]
 name = "device_sharing"
 version = "0.12.0-pre.4"
 dependencies = [
- "cubecl",
+ "dubu-cubecl",
  "half",
  "sum_things",
  "wgpu",
@@ -1851,6 +1332,525 @@ name = "downcast-rs"
 version = "2.0.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "117240f60069e65410b3ae1bb213295bd828f707b5bec6596a1afc8793ce0cbc"
+
+[[package]]
+name = "dubu-cubecl"
+version = "0.12.0-pre.4"
+dependencies = [
+ "dubu-cubecl-core",
+ "dubu-cubecl-cpu",
+ "dubu-cubecl-cuda",
+ "dubu-cubecl-environment",
+ "dubu-cubecl-hip",
+ "dubu-cubecl-ir",
+ "dubu-cubecl-metal",
+ "dubu-cubecl-runtime",
+ "dubu-cubecl-server",
+ "dubu-cubecl-std",
+ "dubu-cubecl-tile",
+ "dubu-cubecl-wgpu",
+ "half",
+]
+
+[[package]]
+name = "dubu-cubecl-common"
+version = "0.12.0-pre.4"
+dependencies = [
+ "async-channel",
+ "backtrace",
+ "bytemuck",
+ "bytes",
+ "cfg-if",
+ "cfg_aliases",
+ "criterion",
+ "derive-new",
+ "derive_more",
+ "embassy-futures",
+ "embassy-time",
+ "float8",
+ "foldhash 0.2.0",
+ "futures-lite",
+ "half",
+ "hashbrown 0.17.1",
+ "libc",
+ "log",
+ "num-traits",
+ "oneshot",
+ "parking_lot",
+ "portable-atomic",
+ "portable-atomic-util",
+ "rand 0.10.2",
+ "rmp-serde",
+ "serde",
+ "serde_bytes",
+ "serde_json",
+ "spin",
+ "tempfile",
+ "test-log",
+ "tokio",
+ "tynm",
+ "wasm-bindgen-futures",
+ "web-time",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "dubu-cubecl-core"
+version = "0.12.0-pre.4"
+dependencies = [
+ "bitflags 2.13.2",
+ "bytemuck",
+ "derive-new",
+ "derive_more",
+ "dubu-cubecl-common",
+ "dubu-cubecl-environment",
+ "dubu-cubecl-ir",
+ "dubu-cubecl-macros",
+ "dubu-cubecl-runtime",
+ "dubu-cubecl-zspace",
+ "float-ord",
+ "half",
+ "hashbrown 0.17.1",
+ "itertools 0.15.0",
+ "log",
+ "num-complex",
+ "num-traits",
+ "paste",
+ "pliron",
+ "sanitize-filename",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "test-log",
+ "trybuild",
+ "variadics_please",
+]
+
+[[package]]
+name = "dubu-cubecl-cpp"
+version = "0.12.0-pre.4"
+dependencies = [
+ "bytemuck",
+ "derive-new",
+ "derive_more",
+ "dubu-cubecl-common",
+ "dubu-cubecl-core",
+ "dubu-cubecl-opt",
+ "dubu-cubecl-runtime",
+ "half",
+ "itertools 0.15.0",
+ "log",
+ "num-traits",
+ "paste",
+ "pliron",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "dubu-cubecl-cpu"
+version = "0.12.0-pre.4"
+dependencies = [
+ "bytemuck",
+ "ciborium",
+ "crossbeam-utils",
+ "derive-new",
+ "dubu-cubecl-common",
+ "dubu-cubecl-core",
+ "dubu-cubecl-environment",
+ "dubu-cubecl-llvm",
+ "dubu-cubecl-server",
+ "dubu-cubecl-std",
+ "half",
+ "libc",
+ "log",
+ "paste",
+ "pliron",
+ "spin",
+ "sysinfo",
+ "test-log",
+ "winapi",
+]
+
+[[package]]
+name = "dubu-cubecl-cuda"
+version = "0.12.0-pre.4"
+dependencies = [
+ "bytemuck",
+ "cudarc",
+ "derive-new",
+ "dubu-cubecl-common",
+ "dubu-cubecl-core",
+ "dubu-cubecl-cpp",
+ "dubu-cubecl-environment",
+ "dubu-cubecl-llvm",
+ "dubu-cubecl-monitoring",
+ "dubu-cubecl-server",
+ "dubu-cubecl-std",
+ "half",
+ "log",
+ "paste",
+ "serde",
+ "test-log",
+]
+
+[[package]]
+name = "dubu-cubecl-environment"
+version = "0.12.0-pre.4"
+dependencies = [
+ "branches",
+ "buildid",
+ "cfg-if",
+ "cfg_aliases",
+ "ciborium",
+ "criterion",
+ "dubu-cubecl-common",
+ "etcetera",
+ "hashbrown 0.17.1",
+ "js-sys",
+ "log",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "serial_test",
+ "tempfile",
+ "test-log",
+ "toml",
+ "turso",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "wasm-bindgen-test",
+ "web-sys",
+ "xxhash-rust",
+]
+
+[[package]]
+name = "dubu-cubecl-hip"
+version = "0.12.0-pre.4"
+dependencies = [
+ "bytemuck",
+ "cubecl-hip-sys",
+ "derive-new",
+ "dubu-cubecl-common",
+ "dubu-cubecl-core",
+ "dubu-cubecl-cpp",
+ "dubu-cubecl-environment",
+ "dubu-cubecl-llvm",
+ "dubu-cubecl-monitoring",
+ "dubu-cubecl-server",
+ "dubu-cubecl-std",
+ "half",
+ "libloading 0.8.9",
+ "log",
+ "paste",
+ "serde",
+ "test-log",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "dubu-cubecl-ir"
+version = "0.12.0-pre.4"
+dependencies = [
+ "bumpalo",
+ "ciborium",
+ "derive-new",
+ "derive_more",
+ "dubu-cubecl-common",
+ "dubu-cubecl-macros-internal",
+ "float-ord",
+ "foldhash 0.2.0",
+ "half",
+ "hashbrown 0.17.1",
+ "internment",
+ "itertools 0.15.0",
+ "num-complex",
+ "num-integer",
+ "num-traits",
+ "pliron",
+ "pliron-spirv",
+ "portable-atomic",
+ "rustc_apfloat",
+ "serde",
+ "smallvec",
+ "spin",
+ "thiserror 2.0.21",
+ "variadics_please",
+]
+
+[[package]]
+name = "dubu-cubecl-llvm"
+version = "0.12.0-pre.4"
+dependencies = [
+ "cc",
+ "derive-new",
+ "dubu-cubecl-common",
+ "dubu-cubecl-core",
+ "dubu-cubecl-opt",
+ "dubu-cubecl-runtime",
+ "half",
+ "llvm-sys",
+ "log",
+ "pliron",
+ "pliron-llvm",
+ "thiserror 2.0.21",
+ "tracel-llvm-bundler",
+]
+
+[[package]]
+name = "dubu-cubecl-macros"
+version = "0.12.0-pre.4"
+dependencies = [
+ "darling 0.24.1",
+ "derive_more",
+ "ident_case",
+ "inflections",
+ "itertools 0.15.0",
+ "prettyplease 0.3.0",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
+
+[[package]]
+name = "dubu-cubecl-macros-internal"
+version = "0.12.0-pre.4"
+dependencies = [
+ "darling 0.24.1",
+ "inflections",
+ "proc-macro2",
+ "quote",
+ "syn 3.0.9",
+]
+
+[[package]]
+name = "dubu-cubecl-metal"
+version = "0.12.0-pre.4"
+dependencies = [
+ "block2",
+ "bytemuck",
+ "derive-new",
+ "dubu-cubecl-common",
+ "dubu-cubecl-core",
+ "dubu-cubecl-cpp",
+ "dubu-cubecl-ir",
+ "dubu-cubecl-monitoring",
+ "dubu-cubecl-server",
+ "dubu-cubecl-std",
+ "half",
+ "hashbrown 0.17.1",
+ "libc",
+ "log",
+ "objc2",
+ "objc2-foundation",
+ "objc2-metal",
+ "paste",
+ "serde",
+ "test-log",
+]
+
+[[package]]
+name = "dubu-cubecl-monitoring"
+version = "0.12.0-pre.4"
+dependencies = [
+ "cfg_aliases",
+ "dubu-cubecl-ir",
+ "nvml-wrapper",
+ "objc2-core-foundation",
+ "objc2-io-kit",
+ "tempfile",
+ "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "dubu-cubecl-opt"
+version = "0.12.0-pre.4"
+dependencies = [
+ "derive-new",
+ "derive_more",
+ "downcast-rs",
+ "dubu-cubecl-common",
+ "dubu-cubecl-ir",
+ "env_logger",
+ "expect-test",
+ "foldhash 0.2.0",
+ "hashbrown 0.17.1",
+ "hi_sparse_bitset",
+ "itertools 0.15.0",
+ "log",
+ "pliron",
+ "smallvec",
+ "test-log",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "dubu-cubecl-runtime"
+version = "0.12.0-pre.4"
+dependencies = [
+ "bytemuck",
+ "cfg-if",
+ "cfg_aliases",
+ "derive-new",
+ "derive_more",
+ "dubu-cubecl-common",
+ "dubu-cubecl-environment",
+ "dubu-cubecl-ir",
+ "dubu-cubecl-monitoring",
+ "dubu-cubecl-zspace",
+ "foldhash 0.2.0",
+ "futures-util",
+ "hashbrown 0.17.1",
+ "itertools 0.15.0",
+ "log",
+ "md-5",
+ "num-traits",
+ "pliron",
+ "rand 0.10.2",
+ "serde",
+ "serde_json",
+ "serial_test",
+ "smallvec",
+ "tempfile",
+ "test-log",
+ "thiserror 2.0.21",
+ "toml",
+ "tracy-client",
+ "wasm-bindgen-futures",
+]
+
+[[package]]
+name = "dubu-cubecl-server"
+version = "0.12.0-pre.4"
+dependencies = [
+ "bytemuck",
+ "cfg-if",
+ "cfg_aliases",
+ "ciborium",
+ "derive-new",
+ "derive_more",
+ "dubu-cubecl-common",
+ "dubu-cubecl-environment",
+ "dubu-cubecl-ir",
+ "dubu-cubecl-runtime",
+ "dubu-cubecl-zspace",
+ "foldhash 0.2.0",
+ "futures-util",
+ "hashbrown 0.17.1",
+ "itertools 0.15.0",
+ "log",
+ "pliron",
+ "rand 0.10.2",
+ "serde",
+ "serde_json",
+ "serial_test",
+ "smallvec",
+ "tempfile",
+ "test-log",
+ "thiserror 2.0.21",
+ "tracy-client",
+]
+
+[[package]]
+name = "dubu-cubecl-spirv"
+version = "0.12.0-pre.4"
+dependencies = [
+ "bitflags 2.13.2",
+ "dubu-cubecl-common",
+ "dubu-cubecl-core",
+ "dubu-cubecl-ir",
+ "dubu-cubecl-opt",
+ "dubu-cubecl-runtime",
+ "half",
+ "hashbrown 0.17.1",
+ "itertools 0.15.0",
+ "log",
+ "paste",
+ "pliron",
+ "pliron-spirv",
+ "serde",
+ "tracel-rspirv",
+]
+
+[[package]]
+name = "dubu-cubecl-std"
+version = "0.12.0-pre.4"
+dependencies = [
+ "approx",
+ "dubu-cubecl-common",
+ "dubu-cubecl-core",
+ "dubu-cubecl-runtime",
+ "half",
+ "num-traits",
+ "paste",
+ "serde",
+ "spin",
+ "test-log",
+ "variadics_please",
+]
+
+[[package]]
+name = "dubu-cubecl-tile"
+version = "0.12.0-pre.4"
+dependencies = [
+ "bytemuck",
+ "dubu-cubecl",
+ "dubu-cubecl-common",
+ "dubu-cubecl-core",
+ "dubu-cubecl-ir",
+ "dubu-cubecl-std",
+ "half",
+ "hashbrown 0.17.1",
+ "pliron",
+ "rand 0.10.2",
+ "serde",
+]
+
+[[package]]
+name = "dubu-cubecl-wgpu"
+version = "0.12.0-pre.4"
+dependencies = [
+ "ash",
+ "bytemuck",
+ "cfg-if",
+ "cfg_aliases",
+ "derive-new",
+ "derive_more",
+ "dubu-cubecl-common",
+ "dubu-cubecl-core",
+ "dubu-cubecl-cpp",
+ "dubu-cubecl-environment",
+ "dubu-cubecl-ir",
+ "dubu-cubecl-monitoring",
+ "dubu-cubecl-opt",
+ "dubu-cubecl-server",
+ "dubu-cubecl-spirv",
+ "dubu-cubecl-std",
+ "half",
+ "hashbrown 0.17.1",
+ "itertools 0.15.0",
+ "log",
+ "objc2",
+ "objc2-foundation",
+ "objc2-metal",
+ "paste",
+ "pliron",
+ "renderdoc",
+ "test-log",
+ "thiserror 2.0.21",
+ "tracel-ash",
+ "tracy-client",
+ "wasm-bindgen-futures",
+ "wgpu",
+ "wgpu-hal",
+]
+
+[[package]]
+name = "dubu-cubecl-zspace"
+version = "0.12.0-pre.4"
+dependencies = [
+ "serde",
+ "smallvec",
+]
 
 [[package]]
 name = "dyn-clone"
@@ -1995,7 +1995,7 @@ dependencies = [
 name = "execution"
 version = "0.12.0-pre.4"
 dependencies = [
- "cubecl",
+ "dubu-cubecl",
 ]
 
 [[package]]
@@ -2115,7 +2115,7 @@ checksum = "e6d5a32815ae3f33302d95fdcb2ce17862f8c65363dcfd29360480ba1001fc9c"
 name = "fusing"
 version = "0.12.0-pre.4"
 dependencies = [
- "cubecl",
+ "dubu-cubecl",
  "half",
 ]
 
@@ -2177,7 +2177,7 @@ dependencies = [
 name = "gelu"
 version = "0.12.0-pre.4"
 dependencies = [
- "cubecl",
+ "dubu-cubecl",
  "half",
 ]
 
@@ -3177,7 +3177,7 @@ dependencies = [
 name = "multi_device"
 version = "0.12.0-pre.4"
 dependencies = [
- "cubecl",
+ "dubu-cubecl",
 ]
 
 [[package]]
@@ -3271,7 +3271,7 @@ dependencies = [
 name = "normalization"
 version = "0.12.0-pre.4"
 dependencies = [
- "cubecl",
+ "dubu-cubecl",
  "half",
 ]
 
@@ -3654,9 +3654,9 @@ checksum = "9b4f627cb1b25917193a259e49bdad08f671f8d9708acfd5fe0a8c1455d87220"
 
 [[package]]
 name = "pin-project-lite"
-version = "0.2.17"
+version = "0.2.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a89322df9ebe1c1578d689c92318e070967d1042b512afbe49518723f4e6d5cd"
+checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
 name = "pkg-config"
@@ -3877,7 +3877,7 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 name = "profiling_kernels"
 version = "0.12.0-pre.4"
 dependencies = [
- "cubecl",
+ "dubu-cubecl",
 ]
 
 [[package]]
@@ -4452,9 +4452,9 @@ checksum = "8a7852d02fc848982e0c167ef163aaff9cd91dc640ba85e263cb1ce46fae51cd"
 
 [[package]]
 name = "serde"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
+checksum = "8437a8b4601ee770ce0c773480d21c760ee62f8fd64acfa662c4ab70a984f7a9"
 dependencies = [
  "serde_core",
  "serde_derive",
@@ -4472,18 +4472,18 @@ dependencies = [
 
 [[package]]
 name = "serde_core"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "67dca2c9c51e58a4791a4b1ed58308b39c64224d349a935ab5039aa360942a48"
+checksum = "10d1b8f4d9b0d838d1d99669695e4f1624eee663c864b8082bf19e9ee97d9d28"
 dependencies = [
  "serde_derive",
 ]
 
 [[package]]
 name = "serde_derive"
-version = "1.0.229"
+version = "1.0.230"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e7a5d71263a5a7d47b41f6b3f06ba276f10cc18b0931f1799f710578e2309348"
+checksum = "b0ae7ca74a3d1f19b1f0505dd53c9be96d8f4b54175516764124da7422cfb85e"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -4795,7 +4795,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 name = "sum_things"
 version = "0.12.0-pre.4"
 dependencies = [
- "cubecl",
+ "dubu-cubecl",
  "half",
 ]
 
@@ -4983,7 +4983,7 @@ dependencies = [
 name = "throughput"
 version = "0.12.0-pre.4"
 dependencies = [
- "cubecl",
+ "dubu-cubecl",
  "half",
 ]
 

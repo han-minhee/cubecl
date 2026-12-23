@@ -1,8 +1,9 @@
 [package]
+repository = "https://github.com/han-minhee/cubecl/tree/dubu/crates/cubecl-monitoring"
 categories = ["science", "mathematics", "algorithms"]
 description = "How busy a CubeCL device is, by the counter its card's driver or its platform keeps."
 keywords = ["gpu", "monitoring"]
-name = "cubecl-monitoring"
+name = "dubu-cubecl-monitoring"
 
 edition.workspace = true
 license.workspace = true
@@ -64,3 +65,6 @@ tempfile = { workspace = true }
 
 [build-dependencies]
 cfg_aliases = { workspace = true }
+
+[lib]
+name = "cubecl_monitoring"

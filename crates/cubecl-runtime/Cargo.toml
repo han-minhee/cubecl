@@ -5,9 +5,9 @@ description = "The runtime API of CubeCL: clients, devices, handles and everythi
 edition.workspace = true
 keywords = ["deep-learning", "machine-learning", "data"]
 license.workspace = true
-name = "cubecl-runtime"
-readme.workspace = true
-repository = "https://github.com/tracel-ai/cubecl/tree/main/crates/cubecl-runtime"
+name = "dubu-cubecl-runtime"
+readme = "README.md"
+repository = "https://github.com/han-minhee/cubecl/tree/dubu/crates/cubecl-runtime"
 rust-version.workspace = true
 version.workspace = true
 
@@ -99,3 +99,6 @@ toml = { workspace = true }
 
 [build-dependencies]
 cfg_aliases = { workspace = true }
+
+[lib]
+name = "cubecl_runtime"

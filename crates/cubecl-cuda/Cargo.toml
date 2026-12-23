@@ -5,9 +5,9 @@ description = "CUDA runtime for CubeCL"
 edition.workspace = true
 keywords = ["gpu", "cuda"]
 license.workspace = true
-name = "cubecl-cuda"
-readme.workspace = true
-repository = "https://github.com/tracel-ai/cubecl/tree/main/crates/cubecl-cuda"
+name = "dubu-cubecl-cuda"
+readme = "README.md"
+repository = "https://github.com/han-minhee/cubecl/tree/dubu/crates/cubecl-cuda"
 rust-version.workspace = true
 version.workspace = true
 
@@ -79,3 +79,6 @@ test-log = { workspace = true, features = ["trace"] }
 
 [build-dependencies]
 cudarc = { workspace = true }
+
+[lib]
+name = "cubecl_cuda"

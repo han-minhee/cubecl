@@ -3,12 +3,12 @@ authors = ["louisfd <louisfd94@gmail.com>"]
 categories = ["science", "mathematics", "algorithms"]
 description = "CubeCL Tile: a space cut into tiles, and the operations on them."
 keywords = []
-name = "cubecl-tile"
-repository = "https://github.com/tracel-ai/cubecl/tree/main/crates/cubecl-tile"
+name = "dubu-cubecl-tile"
+repository = "https://github.com/han-minhee/cubecl/tree/dubu/crates/cubecl-tile"
 
 edition.workspace = true
 license.workspace = true
-readme.workspace = true
+readme = "README.md"
 rust-version.workspace = true
 version.workspace = true
 
@@ -36,9 +36,12 @@ serde = { workspace = true }
 [dev-dependencies]
 # No version, so Cargo drops it when publishing: `cubecl` re-exports this
 # crate and is published after it.
-cubecl = { path = "../cubecl", features = ["test-runtime"] }
+cubecl = { package = "dubu-cubecl", path = "../cubecl", features = ["test-runtime"] }
 cubecl-common = { workspace = true }
 # The AMD matrix cores state their lanes' positions, which the drain tests read.
 cubecl-ir = { workspace = true, features = ["amd", "nvidia"] }
 bytemuck = { workspace = true }
 rand = { workspace = true }
+
+[lib]
+name = "cubecl_tile"

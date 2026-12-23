@@ -8,9 +8,9 @@ description = "Environment configuration, persistence, named environments, bundl
 edition.workspace = true
 keywords = ["gpu", "cuda", "wgpu"]
 license.workspace = true
-name = "cubecl-environment"
+name = "dubu-cubecl-environment"
 readme.workspace = true
-repository = "https://github.com/tracel-ai/cubecl/tree/main/crates/cubecl-environment"
+repository = "https://github.com/han-minhee/cubecl/tree/dubu/crates/cubecl-environment"
 rust-version.workspace = true
 version.workspace = true
 
@@ -111,3 +111,6 @@ wasm-bindgen-test = { workspace = true }
 harness = false
 name = "kv_store"
 required-features = ["persistence"]
+
+[lib]
+name = "cubecl_environment"

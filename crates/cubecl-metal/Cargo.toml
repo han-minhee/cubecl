@@ -5,9 +5,9 @@ description = "Metal runtime for CubeCL"
 edition.workspace = true
 keywords = ["gpu", "metal"]
 license.workspace = true
-name = "cubecl-metal"
-readme.workspace = true
-repository = "https://github.com/tracel-ai/cubecl/tree/main/crates/cubecl-metal"
+name = "dubu-cubecl-metal"
+readme = "README.md"
+repository = "https://github.com/han-minhee/cubecl/tree/dubu/crates/cubecl-metal"
 rust-version.workspace = true
 version.workspace = true
 
@@ -58,3 +58,6 @@ paste = { workspace = true }
 
 [lints]
 workspace = true
+
+[lib]
+name = "cubecl_metal"

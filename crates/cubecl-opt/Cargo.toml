@@ -5,9 +5,9 @@ description = "Compiler optimizations for CubeCL"
 edition.workspace = true
 keywords = ["gpu", "compiler"]
 license.workspace = true
-name = "cubecl-opt"
-readme.workspace = true
-repository = "https://github.com/tracel-ai/cubecl/tree/main/crates/cubecl-opt"
+name = "dubu-cubecl-opt"
+readme = "README.md"
+repository = "https://github.com/han-minhee/cubecl/tree/dubu/crates/cubecl-opt"
 rust-version.workspace = true
 version.workspace = true
 
@@ -43,3 +43,6 @@ thiserror = { workspace = true }
 env_logger = { workspace = true }
 expect-test = { workspace = true }
 test-log = { workspace = true, features = ["trace"] }
+
+[lib]
+name = "cubecl_opt"

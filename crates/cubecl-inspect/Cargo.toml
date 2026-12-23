@@ -1,4 +1,5 @@
 [package]
+publish = false
 authors = ["Nathaniel Simard (@nathanielsimard)"]
 categories = ["science", "development-tools"]
 description = "Reads a CubeCL environment file back: what it holds, how each autotune key was decided, where a build's time went, and which candidates earn their place."

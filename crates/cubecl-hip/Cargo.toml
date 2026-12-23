@@ -5,9 +5,9 @@ description = "AMD ROCm HIP runtime for CubeCL"
 edition.workspace = true
 keywords = ["gpu", "amd", "rocm", "hip"]
 license.workspace = true
-name = "cubecl-hip"
-readme.workspace = true
-repository = "https://github.com/tracel-ai/cubecl/tree/main/crates/cubecl-hip"
+name = "dubu-cubecl-hip"
+readme = "README.md"
+repository = "https://github.com/han-minhee/cubecl/tree/dubu/crates/cubecl-hip"
 rust-version.workspace = true
 version.workspace = true
 
@@ -79,3 +79,6 @@ cubecl-std = { workspace = true, default-features = true, features = [
     "export_tests",
 ] }
 test-log = { workspace = true, features = ["trace"] }
+
+[lib]
+name = "cubecl_hip"
