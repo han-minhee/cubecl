@@ -1042,7 +1042,7 @@ dependencies = [
 
 [[package]]
 name = "cubecl-example"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "dubu-cubecl",
 ]
@@ -1060,7 +1060,7 @@ dependencies = [
 
 [[package]]
 name = "cubecl-inspect"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "ansi-to-tui",
  "ciborium",
@@ -1228,14 +1228,14 @@ dependencies = [
 
 [[package]]
 name = "device_identity"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "dubu-cubecl",
 ]
 
 [[package]]
 name = "device_sharing"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "dubu-cubecl",
  "half",
@@ -1335,7 +1335,7 @@ checksum = "117240f60069e65410b3ae1bb213295bd828f707b5bec6596a1afc8793ce0cbc"
 
 [[package]]
 name = "dubu-cubecl"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "dubu-cubecl-core",
  "dubu-cubecl-cpu",
@@ -1354,7 +1354,7 @@ dependencies = [
 
 [[package]]
 name = "dubu-cubecl-common"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "async-channel",
  "backtrace",
@@ -1396,7 +1396,7 @@ dependencies = [
 
 [[package]]
 name = "dubu-cubecl-core"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "bitflags 2.13.2",
  "bytemuck",
@@ -1428,7 +1428,7 @@ dependencies = [
 
 [[package]]
 name = "dubu-cubecl-cpp"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "bytemuck",
  "derive-new",
@@ -1448,7 +1448,7 @@ dependencies = [
 
 [[package]]
 name = "dubu-cubecl-cpu"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "bytemuck",
  "ciborium",
@@ -1473,7 +1473,7 @@ dependencies = [
 
 [[package]]
 name = "dubu-cubecl-cuda"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "bytemuck",
  "cudarc",
@@ -1495,7 +1495,7 @@ dependencies = [
 
 [[package]]
 name = "dubu-cubecl-environment"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "branches",
  "buildid",
@@ -1525,7 +1525,7 @@ dependencies = [
 
 [[package]]
 name = "dubu-cubecl-hip"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "bytemuck",
  "cubecl-hip-sys",
@@ -1549,7 +1549,7 @@ dependencies = [
 
 [[package]]
 name = "dubu-cubecl-ir"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "bumpalo",
  "ciborium",
@@ -1579,7 +1579,7 @@ dependencies = [
 
 [[package]]
 name = "dubu-cubecl-llvm"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "cc",
  "derive-new",
@@ -1598,7 +1598,7 @@ dependencies = [
 
 [[package]]
 name = "dubu-cubecl-macros"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "darling 0.24.1",
  "derive_more",
@@ -1613,7 +1613,7 @@ dependencies = [
 
 [[package]]
 name = "dubu-cubecl-macros-internal"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "darling 0.24.1",
  "inflections",
@@ -1624,7 +1624,7 @@ dependencies = [
 
 [[package]]
 name = "dubu-cubecl-metal"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "block2",
  "bytemuck",
@@ -1650,7 +1650,7 @@ dependencies = [
 
 [[package]]
 name = "dubu-cubecl-monitoring"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "cfg_aliases",
  "dubu-cubecl-ir",
@@ -1663,7 +1663,7 @@ dependencies = [
 
 [[package]]
 name = "dubu-cubecl-opt"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "derive-new",
  "derive_more",
@@ -1685,7 +1685,7 @@ dependencies = [
 
 [[package]]
 name = "dubu-cubecl-runtime"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "bytemuck",
  "cfg-if",
@@ -1720,7 +1720,7 @@ dependencies = [
 
 [[package]]
 name = "dubu-cubecl-server"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "bytemuck",
  "cfg-if",
@@ -1752,7 +1752,7 @@ dependencies = [
 
 [[package]]
 name = "dubu-cubecl-spirv"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "bitflags 2.13.2",
  "dubu-cubecl-common",
@@ -1773,7 +1773,7 @@ dependencies = [
 
 [[package]]
 name = "dubu-cubecl-std"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "approx",
  "dubu-cubecl-common",
@@ -1790,7 +1790,7 @@ dependencies = [
 
 [[package]]
 name = "dubu-cubecl-tile"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "bytemuck",
  "dubu-cubecl",
@@ -1807,7 +1807,7 @@ dependencies = [
 
 [[package]]
 name = "dubu-cubecl-wgpu"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "ash",
  "bytemuck",
@@ -1846,7 +1846,7 @@ dependencies = [
 
 [[package]]
 name = "dubu-cubecl-zspace"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "serde",
  "smallvec",
@@ -1993,7 +1993,7 @@ dependencies = [
 
 [[package]]
 name = "execution"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "dubu-cubecl",
 ]
@@ -2113,7 +2113,7 @@ checksum = "e6d5a32815ae3f33302d95fdcb2ce17862f8c65363dcfd29360480ba1001fc9c"
 
 [[package]]
 name = "fusing"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "dubu-cubecl",
  "half",
@@ -2175,7 +2175,7 @@ dependencies = [
 
 [[package]]
 name = "gelu"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "dubu-cubecl",
  "half",
@@ -3175,7 +3175,7 @@ dependencies = [
 
 [[package]]
 name = "multi_device"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "dubu-cubecl",
 ]
@@ -3269,7 +3269,7 @@ dependencies = [
 
 [[package]]
 name = "normalization"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "dubu-cubecl",
  "half",
@@ -3875,7 +3875,7 @@ checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
 
 [[package]]
 name = "profiling_kernels"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "dubu-cubecl",
 ]
@@ -4793,7 +4793,7 @@ checksum = "13c2bddecc57b384dee18652358fb23172facb8a2c51ccc10d74c157bdea3292"
 
 [[package]]
 name = "sum_things"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "dubu-cubecl",
  "half",
@@ -4981,7 +4981,7 @@ dependencies = [
 
 [[package]]
 name = "throughput"
-version = "0.12.0-pre.4"
+version = "0.12.0-pre.4.dubu.1"
 dependencies = [
  "dubu-cubecl",
  "half",
