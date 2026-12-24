@@ -1,5 +1,6 @@
 pub mod arch;
 pub mod atomic;
+pub mod binary;
 pub mod builtin;
 pub mod dialect;
 pub mod extension;

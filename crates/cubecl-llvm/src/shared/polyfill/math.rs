@@ -27,21 +27,12 @@ use cubecl_core::{
 
 #[cfg(feature = "amdgpu")]
 fn supports_amdgpu_sdot4(ctx: &Context) -> bool {
-    use cubecl_core::ir::amd::{AMDArchitecture, GfxArch};
+    use cubecl_core::ir::amd::GfxArch;
     if ctx.target() != LlvmTarget::AmdGpu {
         return false;
     }
-    ctx.try_aux_ty::<GfxArch>().is_some_and(|arch| {
-        matches!(
-            arch.family(),
-            AMDArchitecture::GFX103
-                | AMDArchitecture::GFX11
-                | AMDArchitecture::GFX12
-                | AMDArchitecture::GFX908
-                | AMDArchitecture::GFX90A
-                | AMDArchitecture::GFX94
-        )
-    })
+    ctx.try_aux_ty::<GfxArch>()
+        .is_some_and(|arch| arch.family().supports_sdot4())
 }
 
 #[op_interface_impl]

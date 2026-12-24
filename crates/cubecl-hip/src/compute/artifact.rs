@@ -221,6 +221,7 @@ fn compile_to_binary(
     target: &str,
     line_tables: bool,
 ) -> Result<Vec<u8>, CompilationError> {
+    let contraction = source_forbids_contraction(source);
     let source = CString::new(source).map_err(|err| CompilationError::Generic {
         reason: format!("The generated source is not a valid C string: {err}"),
         backtrace: BackTrace::capture(),
@@ -271,7 +272,6 @@ fn compile_to_binary(
     options.extend(line_tables.then_some(c"-gline-tables-only".as_ptr()));
     // The source's pragma already asks for it; the option covers code the pragma can't reach,
     // such as the headers it includes.
-    let contraction = source_forbids_contraction(&source.to_string_lossy());
     options.extend(contraction.then_some(c"-ffp-contract=off".as_ptr()));
 
     // SAFETY: `program.0` is the handle created above, and `options` holds

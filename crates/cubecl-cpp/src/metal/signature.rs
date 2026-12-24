@@ -1,5 +1,6 @@
 use cubecl_core::ir::{
     attributes::{ATTR_BUFFER_BINDING, BufferBindingAttr, EntrypointInterface, FuncInterface},
+    interfaces::TypedExt,
     prelude::*,
 };
 use cubecl_opt::passes::alloc_shared_memory::AllocSharedOp;
@@ -19,6 +20,7 @@ use crate::{
         branch::block_to_cpp,
         signature::{LoadInfoOp, contraction_pragma},
         ty::TypeExtCPP,
+        ty::TypedExtCPP,
         type_definitions,
     },
 };
@@ -79,6 +81,9 @@ fn gen_param(ctx: &Context, func: &FuncOp, i: usize, arg: Value) -> String {
     let mut segments = vec![];
     segments.push(arg.get_type(ctx).to_cpp(ctx));
     segments.push("const".into());
+    if arg.is_ptr(ctx) || arg.is_uniform_ptr(ctx) {
+        segments.push("__restrict__".into());
+    }
     segments.push(arg.name(ctx).to_string());
     if let Some(binding) = func.get_arg_attr::<BufferBindingAttr>(ctx, i, &ATTR_BUFFER_BINDING) {
         segments.push(format!("[[buffer({})]]", binding.buffer_pos));

@@ -15,6 +15,16 @@ const LOAD_WIDTH_BYTES: usize = 16;
 /// The bits each register of a matrix fragment holds.
 const REGISTER_BITS: usize = 32;
 
+/// Which native signed 4-way 8-bit integer dot-product instruction an AMD part executes.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, TypeHash)]
+pub enum AmdDp4a {
+    /// `v_dot4_i32_i8` / `__builtin_amdgcn_sdot4` (RDNA2, CDNA1/2/3).
+    Sdot4,
+    /// `v_dot4_i32_iu8` / `__builtin_amdgcn_sudot4` (RDNA3, RDNA3.5, RDNA4).
+    Sudot4,
+}
+
 /// Which generation of AMD's WMMA instructions to emit. RDNA4 renamed the builtins and dropped
 /// RDNA3's duplication of the A/B fragments across lane halves, halving them to 8 elements, so the
 /// two aren't interchangeable.
@@ -267,6 +277,23 @@ impl AMDArchitecture {
             .or_else(|| self.mfma_generation().map(AmdMatrixCore::Mfma))
     }
 
+    /// The native 4-way 8-bit integer dot-product instruction for this architecture, if any.
+    pub fn dp4a(&self) -> Option<AmdDp4a> {
+        match self {
+            AMDArchitecture::GFX11 | AMDArchitecture::GFX12 => Some(AmdDp4a::Sudot4),
+            AMDArchitecture::GFX103
+            | AMDArchitecture::GFX908
+            | AMDArchitecture::GFX90A
+            | AMDArchitecture::GFX94 => Some(AmdDp4a::Sdot4),
+            AMDArchitecture::GFX101 | AMDArchitecture::GFX9 | AMDArchitecture::Other => None,
+        }
+    }
+
+    /// Whether this architecture supports native signed 4-way 8-bit integer dot products.
+    pub fn supports_sdot4(&self) -> bool {
+        self.dp4a().is_some()
+    }
+
     /// The wavefront width, or `None` for an architecture this table does not know.
     ///
     /// CDNA runs wave64 (gfx9 and gfx940+) and RDNA wave32 (gfx10, gfx11, gfx12).
@@ -507,5 +534,25 @@ mod tests {
         assert_eq!(gfx.family(), AMDArchitecture::Other);
         assert_eq!(gfx.plane_dim(), None);
         assert_eq!(gfx.name().to_string(), "gfx1337");
+    }
+
+    #[test]
+    fn dp4a_selects_sudot4_for_rdna3_4_and_sdot4_for_rdna2_cdna() {
+        for (name, expected) in [
+            ("gfx1151", Some(AmdDp4a::Sudot4)),
+            ("gfx1100", Some(AmdDp4a::Sudot4)),
+            ("gfx1201", Some(AmdDp4a::Sudot4)),
+            ("gfx1030", Some(AmdDp4a::Sdot4)),
+            ("gfx908", Some(AmdDp4a::Sdot4)),
+            ("gfx90a", Some(AmdDp4a::Sdot4)),
+            ("gfx942", Some(AmdDp4a::Sdot4)),
+            ("gfx1010", None),
+            ("gfx906", None),
+            ("gfx1337", None),
+        ] {
+            let family = GfxArch::parse(name).family();
+            assert_eq!(family.dp4a(), expected, "{name}");
+            assert_eq!(family.supports_sdot4(), expected.is_some(), "{name}");
+        }
     }
 }

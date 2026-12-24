@@ -20,6 +20,8 @@ use crate::{
     },
     target::{CppTarget, Shared, Target},
 };
+#[cfg(feature = "hip")]
+use cubecl_core::ir::amd::AmdDp4a;
 use cubecl_runtime::kernel::BufferIOAttr;
 
 use super::ComputeKernel;
@@ -90,6 +92,9 @@ pub struct CompilationOptions {
     /// AMD only, and `None` on hardware without WMMA.
     #[cfg(feature = "hip")]
     pub amd_wmma: Option<AmdWmma>,
+    /// AMD only, and `None` on hardware without native 4-way 8-bit integer dot product.
+    #[cfg(feature = "hip")]
+    pub amd_dp4a: Option<AmdDp4a>,
 }
 
 pub struct CompilationState {
@@ -121,6 +126,8 @@ impl Default for CompilationOptions {
             supports_features: Default::default(),
             #[cfg(feature = "hip")]
             amd_wmma: None,
+            #[cfg(feature = "hip")]
+            amd_dp4a: None,
         }
     }
 }

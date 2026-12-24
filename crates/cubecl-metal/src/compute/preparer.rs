@@ -5,6 +5,7 @@ use crate::compute::artifact::MslCacheEntry;
 use crate::compute::pipelines::MetalCompiledKernel;
 use cubecl_common::backtrace::BackTrace;
 use cubecl_core::prelude::CubeDim;
+use cubecl_cpp::shared::signature::source_forbids_contraction;
 use cubecl_server::compiler::{ArtifactId, CompilationError, DevicePreparer};
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -73,11 +74,12 @@ impl MetalPipelinePreparer {
     ) -> Result<Retained<ProtocolObject<dyn MTLComputePipelineState>>, CompilationError> {
         let source_ns = NSString::from_str(source);
 
-        // Safe math with precise functions, as CUDA, HIP and the CPU runtime compile: a product
-        // fuses where the source calls `fma`, not wherever the driver finds one, and NaN and Inf
-        // are kept. Fast math is the driver's default.
+        // Respect the kernel's float contraction setting, matching CUDA, HIP, LLVM, SPIR-V and
+        // WGPU: relaxed math enables FMA contraction and reassociation while still honoring Inf
+        // and NaN (Apple Silicon's default math mode). When contraction is explicitly disabled
+        // (`#pragma STDC FP_CONTRACT OFF`), fall back to strict safe math.
         let options = MTLCompileOptions::new();
-        configure_safe_math(&options);
+        configure_math_options(&options, source_forbids_contraction(source));
         let library = self
             .device
             .newLibraryWithSource_options_error(&source_ns, Some(&options))
@@ -134,17 +136,22 @@ impl MetalPipelinePreparer {
     }
 }
 
-/// Configures Metal compilation options for safe math with precise floating-point functions.
-fn configure_safe_math(options: &MTLCompileOptions) {
+/// Configures Metal compilation options according to the kernel's float contraction setting.
+fn configure_math_options(options: &MTLCompileOptions, forbid_contraction: bool) {
     if objc2::available!(macos = 15.0, ios = 18.0, tvos = 18.0, visionos = 2.0) {
-        enable_safe_math_modern(options);
+        enable_math_mode_modern(options, forbid_contraction);
     } else {
         disable_fast_math_legacy(options);
     }
 }
 
-fn enable_safe_math_modern(options: &MTLCompileOptions) {
-    options.setMathMode(MTLMathMode::Safe);
+fn enable_math_mode_modern(options: &MTLCompileOptions, forbid_contraction: bool) {
+    let mode = if forbid_contraction {
+        MTLMathMode::Safe
+    } else {
+        MTLMathMode::Relaxed
+    };
+    options.setMathMode(mode);
     options.setMathFloatingPointFunctions(MTLMathFloatingPointFunctions::Precise);
 }
 

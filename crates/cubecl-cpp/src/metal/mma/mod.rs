@@ -6,10 +6,11 @@ use core::cell::Ref;
 use cubecl_core::{
     cmma::{MatrixLayout, MatrixShape, MatrixType},
     ir::{
+        AddressSpace,
         dialect::matrix::{
             CastOp, FillOp, LoadOp, MultiplyAccumulateFromOp, MultiplyAccumulateOp, StoreOp,
         },
-        interfaces::TypedExt,
+        interfaces::{TypeExt, TypedExt},
         prelude::*,
     },
 };
@@ -85,14 +86,16 @@ metal_op!(StoreOp, |op, ctx| {
             op.layout(ctx).0,
         );
     }
+    let dest_val = op.destination(ctx);
     let mat = op.matrix(ctx).name(ctx);
-    let destination = as_scalar_ptr(ctx, op.destination(ctx));
+    let destination = as_scalar_ptr(ctx, dest_val);
     let stride = op.stride(ctx).name(ctx);
-    format!(
-        "
-simdgroup_store(*{mat}, {destination}, {stride});
-simdgroup_barrier(mem_flags::mem_threadgroup);"
-    )
+    let barrier = if dest_val.get_type(ctx).as_ptr(ctx).address_space == AddressSpace::Shared {
+        "\nsimdgroup_barrier(mem_flags::mem_threadgroup);"
+    } else {
+        ""
+    };
+    format!("\nsimdgroup_store(*{mat}, {destination}, {stride});{barrier}")
 });
 
 metal_op!(MultiplyAccumulateOp, |op, ctx| {

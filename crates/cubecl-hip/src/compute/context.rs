@@ -118,10 +118,21 @@ impl HipContext {
         dispatch_count: (u32, u32, u32),
         resources: &[GpuResource],
     ) -> Result<(), LaunchError> {
-        let mut bindings = resources
-            .iter()
-            .map(|memory| memory.binding)
-            .collect::<Vec<_>>();
+        const INLINE_BINDINGS: usize = 32;
+        let mut inline_bindings = [std::ptr::null_mut(); INLINE_BINDINGS];
+        let mut heap_bindings;
+        let bindings: &mut [*mut std::ffi::c_void] = if resources.len() <= INLINE_BINDINGS {
+            for (slot, memory) in inline_bindings.iter_mut().zip(resources.iter()) {
+                *slot = memory.binding;
+            }
+            &mut inline_bindings[..resources.len()]
+        } else {
+            heap_bindings = resources
+                .iter()
+                .map(|memory| memory.binding)
+                .collect::<Vec<_>>();
+            heap_bindings.as_mut_slice()
+        };
 
         let cube_dim = kernel.cube_dim;
 
