@@ -68,9 +68,9 @@ pub(crate) struct ReplayTask {
     /// requirement is about — the same contract that lets a replay pick up
     /// bytes rewritten between replays.
     pub(crate) immediates: Option<Addresses>,
-    /// Buffers needing an explicit transition to storage read-write state
+    /// Buffers needing an explicit transition to their access state
     /// (Vulkan buffer-address mode, where usage tracking cannot see them).
-    pub(crate) transitions: Vec<WgpuResource>,
+    pub(crate) transitions: Vec<(WgpuResource, wgpu::BufferUses)>,
     pub(crate) dispatch: ReplayDispatch,
 }
 

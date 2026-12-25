@@ -11,6 +11,14 @@ use cubecl_common::profile::Duration;
 use cubecl_hip_sys::{hipEvent_t, hipStream_t};
 use cubecl_server::device_events::EventApi;
 use cubecl_server::driver::DriverError;
+use std::sync::{Mutex, OnceLock};
+
+const MAX_POOLED_FENCE_EVENTS: usize = 32;
+
+fn fence_pool() -> &'static Mutex<Vec<HipEvent>> {
+    static POOL: OnceLock<Mutex<Vec<HipEvent>>> = OnceLock::new();
+    POOL.get_or_init(|| Mutex::new(Vec::with_capacity(MAX_POOLED_FENCE_EVENTS)))
+}
 
 /// A fence, over HIP's event API.
 pub type Fence = cubecl_server::device_events::EventFence<Hip>;
@@ -59,6 +67,38 @@ impl EventApi for Hip {
         // the only owner of it.
         let status = unsafe { cubecl_hip_sys::hipEventDestroy(event.0) };
         checked("hipEventDestroy", status)
+    }
+
+    fn fence_create() -> Result<Self::Event, DriverError> {
+        if let Ok(mut pool) = fence_pool().lock()
+            && let Some(event) = pool.pop()
+        {
+            return Ok(event);
+        }
+        let mut sys: hipEvent_t = core::ptr::null_mut();
+        // SAFETY: `sys` is a valid out-pointer. Fences only synchronize and
+        // never call `hipEventElapsedTime`, so disabling timing avoids
+        // hardware timestamp capture on every drop-queue flush.
+        let status = unsafe {
+            cubecl_hip_sys::hipEventCreateWithFlags(&mut sys, cubecl_hip_sys::hipEventDisableTiming)
+        };
+        checked("hipEventCreateWithFlags", status)?;
+        Ok(HipEvent(sys))
+    }
+
+    fn fence_destroy(event: &mut Self::Event) -> Result<(), DriverError> {
+        if event.0.is_null() {
+            return Ok(());
+        }
+        if Self::event_query(event).unwrap_or(false)
+            && let Ok(mut pool) = fence_pool().lock()
+            && pool.len() < MAX_POOLED_FENCE_EVENTS
+        {
+            let recycled = core::mem::replace(&mut event.0, core::ptr::null_mut());
+            pool.push(HipEvent(recycled));
+            return Ok(());
+        }
+        Self::event_destroy(event)
     }
 
     fn event_record(event: &Self::Event, stream: Self::Stream) -> Result<(), DriverError> {

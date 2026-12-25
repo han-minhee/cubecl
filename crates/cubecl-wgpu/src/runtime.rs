@@ -437,7 +437,7 @@ impl RuntimeOptions {
                     .map_err(|_| WgpuInitError::InvalidConfiguration {
                         message: "CUBECL_WGPU_MAX_TASKS must be a positive integer".into(),
                     })?,
-                Err(std::env::VarError::NotPresent) => 32,
+                Err(std::env::VarError::NotPresent) => 128,
                 Err(err) => {
                     return Err(WgpuInitError::InvalidConfiguration {
                         message: err.to_string(),

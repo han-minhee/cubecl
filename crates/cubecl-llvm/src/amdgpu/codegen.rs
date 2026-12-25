@@ -45,6 +45,8 @@ const AMDGPU_KERNEL_CC: u32 = 91;
 /// Wave32 feature for RDNA devices.
 const WAVE32: &str = "+wavefrontsize32";
 
+const UNROLL_THRESHOLD: (&CStr, &CStr) = (c"unroll-threshold", c"1000");
+
 static INIT_AMDGPU: Once = Once::new();
 
 fn init_amdgpu() {
@@ -53,6 +55,11 @@ fn init_amdgpu() {
         llvm_sys::target::LLVMInitializeAMDGPUTarget();
         llvm_sys::target::LLVMInitializeAMDGPUTargetMC();
         llvm_sys::target::LLVMInitializeAMDGPUAsmPrinter();
+
+        // Raise LLVM's loop unroll threshold from the O3 default (300) to match NVPTX
+        // so tiled GEMM/GEMV/WMMA inner loops stay unrolled.
+        let (name, value) = UNROLL_THRESHOLD;
+        let _ = crate::shared::llvm_options::set_llvm_option(name, value);
     });
 }
 
@@ -258,6 +265,7 @@ fn compile(
     machine.set_data_layout(&module);
 
     // SAFETY: the module is live, stamped with the AMDGPU triple and layout.
+    let _options_guard = crate::shared::llvm_options::read_llvm_options();
     unsafe { lower_to_device_libs(module.raw(), arch)? };
     module.optimize(opt_level, &machine)?;
 

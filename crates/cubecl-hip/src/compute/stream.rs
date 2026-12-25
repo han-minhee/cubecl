@@ -123,25 +123,36 @@ impl EventStreamSyncer for HipEventStreamSyncer {
                 SlotReuse::StreamOrdered,
             ),
             drop_queue: PendingDropQueue::new(FlushingPolicy {
-                max_staged_count: match self.is_integrated {
-                    // Integrated GPUs (APUs) share memory and IOMMU with the CPU.
-                    // Flushing more frequently prevents the GPU from reaching 100%
-                    // utilization, which avoids transient voltage droops and IOMMU
-                    // TLB invalidation races that cause GPU hangs on 0→100% transitions.
-                    //
-                    // 16 was found empirically to be a good balance between stability
-                    // and performance, 32 still exhibited intermittent hangs.
-                    //
-                    // In practice the performance difference is negligible since integrated
-                    // GPUs are typically thermally constrained anyway.
-                    true => 16,
-                    false => 64,
+                max_staged_count: {
+                    let default = match self.is_integrated {
+                        // Integrated GPUs (APUs) share memory and IOMMU with the CPU.
+                        // Flushing more frequently prevents the GPU from reaching 100%
+                        // utilization, which avoids transient voltage droops and IOMMU
+                        // TLB invalidation races that cause GPU hangs on 0→100% transitions.
+                        //
+                        // 16 was found empirically to be a good balance between stability
+                        // and performance, 32 still exhibited intermittent hangs.
+                        true => 16,
+                        false => 64,
+                    };
+                    std::env::var("CUBECL_HIP_DROP_MAX_STAGED")
+                        .ok()
+                        .and_then(|v| v.parse::<u32>().ok())
+                        .filter(|&v| v > 0)
+                        .unwrap_or(default)
                 },
                 // The count above was found stable with flushes that wait on
-                // the device, so an integrated GPU keeps waiting on every one.
-                max_held_bytes: match self.is_integrated {
-                    true => 0,
-                    false => FlushingPolicy::default().max_held_bytes,
+                // the device, so an integrated GPU keeps waiting on every one
+                // unless explicitly overridden.
+                max_held_bytes: {
+                    let default = match self.is_integrated {
+                        true => 0,
+                        false => FlushingPolicy::default().max_held_bytes,
+                    };
+                    std::env::var("CUBECL_HIP_DROP_MAX_BYTES")
+                        .ok()
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .unwrap_or(default)
                 },
                 ..Default::default()
             }),

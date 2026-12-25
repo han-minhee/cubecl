@@ -53,7 +53,7 @@ use std::{
 };
 use wgpu::ComputePipeline;
 
-const BIND_GROUP_CACHE_CAP: usize = 256;
+const BIND_GROUP_CACHE_CAP: usize = 2048;
 
 trait PipelineIdentity {
     fn pipeline_id(&self) -> usize;
@@ -199,7 +199,7 @@ impl<P, B, V> RawBindGroupCache<P, B, V> {
 }
 
 impl<P: PipelineIdentity, B: Eq + Hash, V> RawBindGroupCache<P, B, V> {
-    fn get<R>(&self, pipeline: &P, resources: &[R]) -> Option<&V>
+    fn get<R>(&mut self, pipeline: &P, resources: &[R]) -> Option<&V>
     where
         R: ResourceKey<B>,
         for<'a> BindGroupLookup<'a, R>: Hash,
@@ -208,7 +208,17 @@ impl<P: PipelineIdentity, B: Eq + Hash, V> RawBindGroupCache<P, B, V> {
             pipeline_id: pipeline.pipeline_id(),
             resources,
         };
-        self.entries.get(&lookup)
+        if let Some((key, value)) = self.entries.get_key_value(&lookup) {
+            let key = key.clone();
+            if self.order.back().is_none_or(|b| !Arc::ptr_eq(b, &key)) {
+                if let Some(pos) = self.order.iter().rposition(|k| Arc::ptr_eq(k, &key)) {
+                    self.order.remove(pos);
+                }
+                self.order.push_back(key);
+            }
+            return Some(value);
+        }
+        None
     }
 
     fn insert(&mut self, pipeline: P, resources: Vec<(B, u64, u64)>, value: V) {
@@ -1047,16 +1057,13 @@ impl WgpuStream {
         // Prevent wgpu staging buffer pool exhaustion during bulk writes (e.g. model
         // loading with hundreds of tensors). queue.write_buffer() is async — wgpu
         // copies data into an internal staging buffer, then transfers to GPU on the
-        // next queue.submit(). Without periodic submits, hundreds of writes accumulate
-        // and staging buffers get recycled before the GPU copy completes, silently
-        // corrupting early tensors.
+        // next queue.submit(). Submit an empty flush encoder periodically; only block
+        // at a higher watermark so decode info updates do not drain the pipeline.
         // See: https://github.com/tracel-ai/cubecl/issues/1120
         const MAX_PENDING_WRITES: usize = 64;
+        const MAX_PENDING_WRITES_SYNC: usize = 256;
 
-        if pending_write_count >= MAX_PENDING_WRITES {
-            // Submit a fresh, empty command buffer to flush all pending write_buffer work.
-            // wgpu flushes its internal staging-buffer copies on any queue.submit(),
-            // so we don't need to touch the main compute encoder here.
+        if pending_write_count.is_multiple_of(MAX_PENDING_WRITES) {
             let write_flush_encoder =
                 self.device
                     .create_command_encoder(&wgpu::CommandEncoderDescriptor {
@@ -1064,17 +1071,17 @@ impl WgpuStream {
                     });
             let index = self.queue.submit([write_flush_encoder.finish()]);
 
-            // Wait for the GPU to finish processing these writes before continuing.
-            #[cfg(not(target_family = "wasm"))]
-            if let Err(e) = self
-                .poison
-                .wait_unless_lost(&self.device, &self.queue, Some(index))
-                && !self.poison.is_poisoned()
-            {
-                log::warn!("wgpu: write flush poll failed ({e})");
+            if pending_write_count >= MAX_PENDING_WRITES_SYNC {
+                #[cfg(not(target_family = "wasm"))]
+                if let Err(e) = self
+                    .poison
+                    .wait_unless_lost(&self.device, &self.queue, Some(index))
+                    && !self.poison.is_poisoned()
+                {
+                    log::warn!("wgpu: write flush poll failed ({e})");
+                }
+                self.pending_write_count.store(0, Ordering::Relaxed);
             }
-
-            self.pending_write_count.store(0, Ordering::Relaxed);
         }
     }
 
@@ -1216,7 +1223,7 @@ impl WgpuStream {
         &mut self,
         pipeline: Arc<ComputePipeline>,
         resources: &[WgpuResource],
-        custom_resources: &[WgpuResource],
+        custom_resources: &[(WgpuResource, wgpu::BufferUses)],
         immediates: Option<Addresses>,
         dispatch: &CubeCount,
     ) {
@@ -1314,9 +1321,9 @@ impl WgpuStream {
                 let buffer_transitions =
                     task.transitions
                         .iter()
-                        .map(|resource| wgpu::BufferTransition {
+                        .map(|(resource, state)| wgpu::BufferTransition {
                             buffer: &resource.buffer,
-                            state: wgpu::BufferUses::STORAGE_READ_WRITE,
+                            state: *state,
                         });
                 pass.transition_resources(buffer_transitions, iter::empty());
             }
@@ -1339,7 +1346,7 @@ impl WgpuStream {
         &mut self,
         pipeline: Arc<ComputePipeline>,
         resources: &[WgpuResource],
-        custom_resources: &[WgpuResource],
+        custom_resources: &[(WgpuResource, wgpu::BufferUses)],
         addresses: Option<Addresses>,
         dispatch: &CubeCount,
         cacheable: bool,
@@ -1429,9 +1436,9 @@ impl WgpuStream {
             let buffer_transitions =
                 custom_resources
                     .iter()
-                    .map(|resource| wgpu::BufferTransition {
+                    .map(|(resource, state)| wgpu::BufferTransition {
                         buffer: &resource.buffer,
-                        state: wgpu::BufferUses::STORAGE_READ_WRITE,
+                        state: *state,
                     });
             pass.transition_resources(buffer_transitions, iter::empty())
         }

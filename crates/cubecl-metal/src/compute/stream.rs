@@ -59,6 +59,7 @@ enum Pass {
     Compute {
         encoder: Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>,
         last_pipeline: BoundPipeline,
+        last_buffers: Vec<(usize, usize)>,
     },
     Blit(Retained<ProtocolObject<dyn MTLBlitCommandEncoder>>),
 }
@@ -130,6 +131,10 @@ pub struct Batch {
     pass: Option<Pass>,
     /// Temporary buffers that must stay alive until this batch's work completes.
     temporaries: Vec<Retained<ProtocolObject<dyn MTLBuffer>>>,
+    /// Distinct `(buffer, offset)` slices already counted toward `batch_bytes` in this open batch
+    /// so reusing large read-only weight buffers does not flush after 1-2 dispatches while
+    /// sub-allocated weight tensors in a shared slab buffer are each counted once.
+    counted_buffers: Vec<(usize, usize)>,
     /// Staged GPU-to-host copies completed in this batch's completion handler (Arrival Usage:
     /// appended as staged reads are encoded, drained once in the command buffer completion
     /// handler).
@@ -147,22 +152,24 @@ impl Batch {
             command_buffer,
             pass: None,
             temporaries: Vec::new(),
+            counted_buffers: Vec::new(),
             readbacks: Vec::new(),
         }
     }
 
     /// The batch's compute pass, opened in place of whatever pass is open.
     pub fn compute(&mut self) -> &ProtocolObject<dyn MTLComputeCommandEncoder> {
-        let (encoder, _) = self.compute_with_pipeline();
+        let (encoder, _, _) = self.compute_with_state();
         encoder
     }
 
-    /// The batch's compute pass alongside its last bound pipeline state.
-    fn compute_with_pipeline(
+    /// The batch's compute pass alongside its last bound pipeline and buffer slots.
+    fn compute_with_state(
         &mut self,
     ) -> (
         &ProtocolObject<dyn MTLComputeCommandEncoder>,
         &mut BoundPipeline,
+        &mut Vec<(usize, usize)>,
     ) {
         if !matches!(self.pass, Some(Pass::Compute { .. })) {
             self.end_pass();
@@ -174,13 +181,15 @@ impl Batch {
             self.pass = Some(Pass::Compute {
                 encoder,
                 last_pipeline: None,
+                last_buffers: Vec::new(),
             });
         }
         match &mut self.pass {
             Some(Pass::Compute {
                 encoder,
                 last_pipeline,
-            }) => (encoder, last_pipeline),
+                last_buffers,
+            }) => (encoder, last_pipeline, last_buffers),
             _ => unreachable!("the compute pass was opened above"),
         }
     }
@@ -444,7 +453,18 @@ impl MetalQueue {
         let info_index = bindings.buffers.len();
 
         let batch = self.batch();
-        let (encoder, last_pipeline) = batch.compute_with_pipeline();
+        let mut new_bytes = 0usize;
+        for resource in &bindings.buffers {
+            let key = (
+                core::ptr::from_ref(resource.buffer()) as usize,
+                resource.offset(),
+            );
+            if !batch.counted_buffers.contains(&key) {
+                batch.counted_buffers.push(key);
+                new_bytes = new_bytes.saturating_add(resource.size());
+            }
+        }
+        let (encoder, last_pipeline, last_buffers) = batch.compute_with_state();
         let same_pipeline = last_pipeline
             .as_ref()
             .is_some_and(|prev| Retained::as_ptr(prev) == Retained::as_ptr(&kernel.pipeline));
@@ -453,6 +473,19 @@ impl MetalQueue {
             *last_pipeline = Some(kernel.pipeline.clone());
         }
         for (index, resource) in bindings.buffers.iter().enumerate() {
+            let key = (
+                core::ptr::from_ref(resource.buffer()) as usize,
+                resource.offset(),
+            );
+            if last_buffers.get(index).copied() == Some(key) {
+                continue;
+            }
+            if index < last_buffers.len() {
+                last_buffers[index] = key;
+            } else {
+                last_buffers.resize(index, (0, usize::MAX));
+                last_buffers.push(key);
+            }
             // SAFETY: the resource is a live slice of its buffer, which the
             // batch's command buffer retains until it completes.
             unsafe {
@@ -462,14 +495,30 @@ impl MetalQueue {
         match &info_buffer {
             // SAFETY: the buffer is fresh and holds the metadata; the batch
             // retains it until its work completes.
-            Some(buffer) => unsafe {
-                encoder.setBuffer_offset_atIndex(Some(buffer), 0, info_index)
-            },
+            Some(buffer) => {
+                let key = (Retained::as_ptr(buffer) as usize, 0usize);
+                if info_index < last_buffers.len() {
+                    last_buffers[info_index] = key;
+                } else {
+                    last_buffers.resize(info_index, (0, usize::MAX));
+                    last_buffers.push(key);
+                }
+                unsafe { encoder.setBuffer_offset_atIndex(Some(buffer), 0, info_index) }
+            }
             // SAFETY: `setBytes` copies the bytes into the command buffer
             // before it returns.
-            None if !info.is_empty() => unsafe {
-                encoder.setBytes_length_atIndex(NonNull::from(info).cast(), info.len(), info_index)
-            },
+            None if !info.is_empty() => {
+                if info_index < last_buffers.len() {
+                    last_buffers[info_index] = (0, usize::MAX);
+                }
+                unsafe {
+                    encoder.setBytes_length_atIndex(
+                        NonNull::from(info).cast(),
+                        info.len(),
+                        info_index,
+                    )
+                }
+            }
             None => {}
         }
         encoder.dispatchThreadgroups_threadsPerThreadgroup(
@@ -482,12 +531,7 @@ impl MetalQueue {
         );
         batch.temporaries.extend(info_buffer);
 
-        let bytes = bindings
-            .buffers
-            .iter()
-            .map(|resource| resource.size())
-            .sum();
-        self.encoded(1, bytes);
+        self.encoded(1, new_bytes);
         Ok(())
     }
 

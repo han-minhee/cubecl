@@ -214,6 +214,7 @@ impl<C: WgpuCompiler> WgpuComputeServer<C> {
         stream_id: StreamId,
         bindings: KernelArguments,
         compiler_info: CompilerInfo,
+        io: Option<Arc<[BufferIOAttr]>>,
     ) -> Result<BindingsResource, IoError> {
         // Store all the resources we'll be using. This could be eliminated if
         // there was a way to tie the lifetime of the resource to the memory handle.
@@ -242,6 +243,7 @@ impl<C: WgpuCompiler> WgpuComputeServer<C> {
             resources,
             info: bindings.info,
             compiler_info,
+            io,
         })
     }
 }
@@ -980,7 +982,7 @@ impl<C: WgpuCompiler> DeferredRunner for WgpuComputeServer<C> {
             );
 
             let resources = server
-                .prepare_bindings(stream_id, args, compiler_info)
+                .prepare_bindings(stream_id, args, compiler_info, io)
                 .map_err(ServerError::Io)?;
 
             let task = ScheduleTask::Execute {

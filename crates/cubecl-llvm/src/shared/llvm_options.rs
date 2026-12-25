@@ -11,7 +11,7 @@ static OPTIONS: RwLock<Vec<(&CStr, &CStr)>> = RwLock::new(Vec::new());
 /// Sets the registered LLVM option `name` to `value`, as `-name=value` would. Returns `false`
 /// when this LLVM has no such option or the option refuses the value, rather than exiting the
 /// process the way `LLVMParseCommandLineOptions` does.
-#[cfg(feature = "nvptx")]
+#[cfg(any(feature = "nvptx", feature = "amdgpu"))]
 pub(crate) fn set_llvm_option(name: &'static CStr, value: &'static CStr) -> bool {
     let mut options = OPTIONS.write().unwrap_or_else(PoisonError::into_inner);
     let set = set_raw(name, value);
@@ -22,7 +22,7 @@ pub(crate) fn set_llvm_option(name: &'static CStr, value: &'static CStr) -> bool
 }
 
 /// Keeps the options this crate set while the guard lives.
-#[cfg(feature = "nvptx")]
+#[cfg(any(feature = "nvptx", feature = "amdgpu"))]
 pub(crate) fn read_llvm_options() -> impl Sized {
     OPTIONS.read().unwrap_or_else(PoisonError::into_inner)
 }

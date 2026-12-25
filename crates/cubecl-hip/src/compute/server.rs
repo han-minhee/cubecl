@@ -785,10 +785,14 @@ impl HipComputeServer {
         }
         // The kernel argument a peer buffer is passed through: HIP copies the
         // arguments when the launch is enqueued, so these only have to
-        // outlive the call.
-        let peer_addresses: Vec<u64> = bindings.peers().map(PeerBinding::address).collect();
+        // outlive the call. Skip heap allocations on the common zero-peer path.
+        let mut peer_addresses = Vec::new();
+        let mut peers = Vec::new();
+        if bindings.peers().next().is_some() {
+            peer_addresses.extend(bindings.peers().map(PeerBinding::address));
+            peers.reserve(peer_addresses.len());
+        }
         let mut peer_slots = peer_addresses.iter();
-        let mut peers = Vec::with_capacity(peer_addresses.len());
 
         let mut command = self.command(stream_id, bindings.buffers())?;
 
@@ -798,13 +802,11 @@ impl HipComputeServer {
 
         let info_resource = command.info_resource(info.data)?;
 
-        // Resolving is also where a discarded launch's deferred allocations get their
-        // device backing, so this can fail on a device the measured plan does
-        // not fit — reported, not panicked.
-        let mut resources = resources
-            .into_iter()
-            .map(|res| match res {
-                KernelResource::Buffer(b) => command.resource(b),
+        let resources_in = resources;
+        let mut resources = Vec::with_capacity(resources_in.len() + 1);
+        for res in resources_in {
+            let item = match res {
+                KernelResource::Buffer(b) => command.resource(b)?,
                 KernelResource::TensorMap(_) => panic!("Can't use tensor maps on HIP"),
                 KernelResource::Peer(peer) => {
                     let slot = peer_slots.next().expect("one slot per peer binding");
@@ -814,10 +816,11 @@ impl HipComputeServer {
                         peer.size(),
                     );
                     peers.push(peer);
-                    Ok(resource)
+                    resource
                 }
-            })
-            .collect::<Result<Vec<_>, _>>()?;
+            };
+            resources.push(item);
+        }
 
         resources.push(info_resource);
         if launch_mode == LaunchMode::Resolve {

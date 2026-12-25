@@ -75,6 +75,10 @@ pub(crate) fn annotate_buffer_params(
                 let _ = entry.add_param_attribute(param, "noalias", 0);
                 let _ = entry.add_param_attribute(param, "readonly", 0);
             }
+            Promise::DistinctWriteOnly => {
+                let _ = entry.add_param_attribute(param, "noalias", 0);
+                let _ = entry.add_param_attribute(param, "writeonly", 0);
+            }
         }
     }
 }
@@ -156,6 +160,8 @@ enum Promise {
     Nothing,
     /// `noalias` and `readonly`.
     DistinctReadOnly,
+    /// `noalias` and `writeonly`.
+    DistinctWriteOnly,
 }
 
 impl Promise {
@@ -169,6 +175,7 @@ impl Promise {
         };
         match io.unwrap_or(BufferIOAttr::ReadWrite) {
             BufferIOAttr::ReadOnly if !read_by_an_atomic => Self::DistinctReadOnly,
+            BufferIOAttr::WriteOnly if !read_by_an_atomic => Self::DistinctWriteOnly,
             _ => Self::Nothing,
         }
     }

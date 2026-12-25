@@ -6,10 +6,11 @@ use cubecl_environment::sync::{Arc, Mutex};
 use crate::device_events::EventApi;
 use crate::driver::DriverError;
 
-/// A device event that owns itself: created with timing enabled, released when
-/// dropped.
+/// A device event that owns itself: created with timing enabled (or as a
+/// sync-only fence event), released or recycled when dropped.
 pub struct Event<A: EventApi> {
     sys: A::Event,
+    is_fence: bool,
 }
 
 impl<A: EventApi> Event<A> {
@@ -21,6 +22,19 @@ impl<A: EventApi> Event<A> {
     pub fn new() -> Result<Self, DriverError> {
         Ok(Self {
             sys: A::event_create()?,
+            is_fence: false,
+        })
+    }
+
+    /// Create a synchronization-only event suitable for a fence.
+    ///
+    /// # Errors
+    ///
+    /// [`DriverError`] when the driver refuses it.
+    pub fn new_fence() -> Result<Self, DriverError> {
+        Ok(Self {
+            sys: A::fence_create()?,
+            is_fence: true,
         })
     }
 
@@ -73,7 +87,12 @@ impl<A: EventApi> Event<A> {
 
 impl<A: EventApi> Drop for Event<A> {
     fn drop(&mut self) {
-        if let Err(err) = A::event_destroy(&mut self.sys) {
+        let res = if self.is_fence {
+            A::fence_destroy(&mut self.sys)
+        } else {
+            A::event_destroy(&mut self.sys)
+        };
+        if let Err(err) = res {
             log::warn!("Failed to release a {} event: {err}", A::BACKEND);
         }
     }

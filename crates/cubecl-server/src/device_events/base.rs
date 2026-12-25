@@ -54,6 +54,17 @@ pub trait EventApi: Send + Sync + 'static {
     /// nowhere to report.
     fn event_destroy(event: &mut Self::Event) -> Result<(), DriverError>;
 
+    /// Create an event used strictly for synchronization (fences), allowing
+    /// backends to disable GPU timing and recycle handles.
+    fn fence_create() -> Result<Self::Event, DriverError> {
+        Self::event_create()
+    }
+
+    /// Release or recycle an event created by [`fence_create`](Self::fence_create).
+    fn fence_destroy(event: &mut Self::Event) -> Result<(), DriverError> {
+        Self::event_destroy(event)
+    }
+
     /// Enqueue the timestamp on `stream`, returning once it is queued.
     ///
     /// # Errors

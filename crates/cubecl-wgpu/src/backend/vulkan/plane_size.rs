@@ -5,6 +5,8 @@ use wgpu::hal::{self, vulkan};
 
 /// PCI vendor id of Intel, whose matrix units run only at the narrowest plane.
 const INTEL_VENDOR_ID: u32 = 0x8086;
+/// PCI vendor id of Qualcomm Adreno, whose Wave64 mode doubles per-fiber VGPR budget vs Wave128.
+const QUALCOMM_VENDOR_ID: u32 = 0x5143;
 
 /// The devices whose pipelines are created at one plane size, by raw handle.
 ///
@@ -56,7 +58,20 @@ impl PlaneSizer {
         if control.subgroup_size_control == vk::FALSE {
             return None;
         }
-        requested_plane_size(&sizes, max_units_per_cube).map(|plane_size| Self { plane_size })
+        if let Some(ov) = std::env::var("CUBECL_VULKAN_SUBGROUP_SIZE")
+            .ok()
+            .and_then(|s| s.trim().parse::<u32>().ok())
+            .filter(|&v| v >= sizes.min_subgroup_size && v <= sizes.max_subgroup_size)
+        {
+            let in_compute =
+                (sizes.required_subgroup_size_stages).contains(vk::ShaderStageFlags::COMPUTE);
+            let max_units = ov.saturating_mul(sizes.max_compute_workgroup_subgroups);
+            if in_compute && max_units >= max_units_per_cube {
+                return Some(Self { plane_size: ov });
+            }
+        }
+        requested_plane_size(&sizes, vendor_id, max_units_per_cube)
+            .map(|plane_size| Self { plane_size })
     }
 
     /// `device` with its compute pipelines created at the size, until it is destroyed.
@@ -94,14 +109,19 @@ impl PlaneSizer {
     }
 }
 
-/// The widest plane, the one a cube is laid out for, where a compute pipeline can ask for it and
-/// the largest cube still fits the planes a cube may hold.
+/// Prefer the widest plane except on Qualcomm Adreno, where Wave64 (`min_subgroup_size`)
+/// doubles per-fiber register capacity and avoids scratch spills in GEMV/attention kernels.
 fn requested_plane_size(
     sizes: &vk::PhysicalDeviceSubgroupSizeControlProperties<'_>,
+    vendor_id: u32,
     max_units_per_cube: u32,
 ) -> Option<u32> {
-    let plane_size = sizes.max_subgroup_size;
-    let is_range = sizes.min_subgroup_size != plane_size;
+    let plane_size = if vendor_id == QUALCOMM_VENDOR_ID {
+        sizes.min_subgroup_size
+    } else {
+        sizes.max_subgroup_size
+    };
+    let is_range = sizes.min_subgroup_size != sizes.max_subgroup_size;
     let in_compute = (sizes.required_subgroup_size_stages).contains(vk::ShaderStageFlags::COMPUTE);
     let max_units = plane_size.saturating_mul(sizes.max_compute_workgroup_subgroups);
     (is_range && in_compute && max_units >= max_units_per_cube).then_some(plane_size)

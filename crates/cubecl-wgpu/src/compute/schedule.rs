@@ -11,6 +11,7 @@ use cubecl_core::server::{BufferBinding, DeviceCaptures};
 use cubecl_core::{CubeCount, MemoryConfiguration, server::MetadataBindingInfo, zspace::SmallVec};
 use cubecl_ir::MemoryDeviceProperties;
 use cubecl_server::{
+    kernel::BufferIOAttr,
     logging::ServerLogger,
     memory_management::{ErrorGraph, SharedMemoryBindings},
     stream::TaskEnqueuer,
@@ -71,6 +72,9 @@ pub struct BindingsResource {
     /// Which compiler was used. This determines the passing strategy of params.
     /// WGSL and metal use bindings, Vulkan uses buffer addresses sent via a uniform buffer.
     pub compiler_info: CompilerInfo,
+    /// Per-binding read/write mode from the compiled kernel, used to emit
+    /// read-only Vulkan BDA transitions where safe.
+    pub io: Option<Arc<[BufferIOAttr]>>,
 }
 
 /// Represents a WGPU backend for scheduling tasks on streams.
@@ -185,9 +189,14 @@ impl BindingsResource {
     pub fn into_resources(
         mut self,
         stream: &mut WgpuStream,
-    ) -> (Vec<WgpuResource>, Vec<WgpuResource>, Option<Addresses>) {
-        let info = (!self.info.data.is_empty())
-            .then(|| stream.info_uniform(core::mem::take(&mut self.info.data)));
+    ) -> (
+        Vec<WgpuResource>,
+        Vec<(WgpuResource, wgpu::BufferUses)>,
+        Option<Addresses>,
+    ) {
+        let orig_len = self.resources.len();
+        let has_info = !self.info.data.is_empty();
+        let info = has_info.then(|| stream.info_uniform(core::mem::take(&mut self.info.data)));
         match self.compiler_info {
             CompilerInfo::Vulkan { params_transfer } => {
                 let addresses = self
@@ -199,11 +208,35 @@ impl BindingsResource {
                 if let Some(info) = info {
                     self.resources.push(info);
                 }
+                let io = self.io.as_deref();
+                let mut transitions: Vec<(WgpuResource, wgpu::BufferUses)> =
+                    Vec::with_capacity(self.resources.len());
+                for (i, res) in self.resources.iter().enumerate() {
+                    let state = if i >= orig_len {
+                        // Info uniform metadata is always read-only.
+                        wgpu::BufferUses::STORAGE_READ_ONLY
+                    } else if let Some(io) = io
+                        && io.get(i).copied() == Some(BufferIOAttr::ReadOnly)
+                    {
+                        wgpu::BufferUses::STORAGE_READ_ONLY
+                    } else {
+                        wgpu::BufferUses::STORAGE_READ_WRITE
+                    };
+                    if let Some((_, existing_state)) =
+                        transitions.iter_mut().find(|(r, _)| r.buffer == res.buffer)
+                    {
+                        if state == wgpu::BufferUses::STORAGE_READ_WRITE {
+                            *existing_state = wgpu::BufferUses::STORAGE_READ_WRITE;
+                        }
+                    } else {
+                        transitions.push((res.clone(), state));
+                    }
+                }
                 match params_transfer {
-                    ParamsTransfer::Immediate => (vec![], self.resources, Some(addresses)),
+                    ParamsTransfer::Immediate => (vec![], transitions, Some(addresses)),
                     ParamsTransfer::Uniform => {
                         let address_buffer = stream.info_uniform(addresses.to_vec());
-                        (vec![address_buffer], self.resources, None)
+                        (vec![address_buffer], transitions, None)
                     }
                 }
             }

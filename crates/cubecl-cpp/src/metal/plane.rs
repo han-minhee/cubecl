@@ -16,7 +16,7 @@ use crate::{
 metal_op_with_out!(BroadcastOp, |op, ctx| {
     let val = op.input(ctx).name(ctx);
     let lane = op.lane(ctx).0;
-    format!("simd_shuffle({val}, {lane});")
+    format!("simd_broadcast({val}, {lane});")
 });
 no_msl_bfloat!(BroadcastOp);
 

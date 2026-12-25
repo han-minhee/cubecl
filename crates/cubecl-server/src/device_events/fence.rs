@@ -37,7 +37,8 @@ impl<A: EventApi> EventFence<A> {
     /// When the driver refuses the event, `stream` is synchronized instead, which
     /// keeps every guarantee a fence gives.
     pub fn new(stream: A::Stream) -> Self {
-        let event = match Event::new().and_then(|event| event.record(stream).map(|()| event)) {
+        let event = match Event::new_fence().and_then(|event| event.record(stream).map(|()| event))
+        {
             Ok(event) => Ok(Some(event)),
             Err(err) => {
                 log::warn!(
