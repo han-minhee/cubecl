@@ -407,6 +407,39 @@ pub enum WgpuInitError {
     },
 }
 
+/// Default maximum tasks per command submission, used when
+/// `CUBECL_WGPU_MAX_TASKS` is unset.
+///
+/// Decode tokens end with a host sync and consist of hundreds of small
+/// launches, so this cap bounds how long the GPU sits idle before a token's
+/// first submit reaches it. 78a489b8 raised the default from 32 to 128 and
+/// regressed Adreno Qwen3-4B decode by ~14% (29.6 tok/s at 128, 32.5 at 32,
+/// 33.1 at 16 in the same session); 16 restores that submit latency without
+/// changing submission semantics. Override with `CUBECL_WGPU_MAX_TASKS`.
+const DEFAULT_TASKS_MAX: usize = 16;
+
+/// Resolve the task cap from an explicit value, the `CUBECL_WGPU_MAX_TASKS`
+/// environment value, or [`DEFAULT_TASKS_MAX`] in that order.
+fn resolve_tasks_max(
+    explicit: Option<usize>,
+    env: impl FnOnce() -> Result<String, std::env::VarError>,
+) -> Result<usize, WgpuInitError> {
+    match explicit {
+        Some(value) => Ok(value),
+        None => match env() {
+            Ok(value) => value
+                .parse()
+                .map_err(|_| WgpuInitError::InvalidConfiguration {
+                    message: "CUBECL_WGPU_MAX_TASKS must be a positive integer".into(),
+                }),
+            Err(std::env::VarError::NotPresent) => Ok(DEFAULT_TASKS_MAX),
+            Err(err) => Err(WgpuInitError::InvalidConfiguration {
+                message: err.to_string(),
+            }),
+        },
+    }
+}
+
 /// The values that control how a WGPU Runtime will perform its calculations.
 pub struct RuntimeOptions {
     /// Control the amount of compute tasks to be aggregated into a single GPU command.
@@ -429,22 +462,7 @@ impl RuntimeOptions {
 
     /// Resolve defaults, letting an explicit task count override the environment.
     pub fn with_tasks_max(tasks_max: Option<usize>) -> Result<Self, WgpuInitError> {
-        let tasks_max = match tasks_max {
-            Some(value) => value,
-            None => match std::env::var("CUBECL_WGPU_MAX_TASKS") {
-                Ok(value) => value
-                    .parse()
-                    .map_err(|_| WgpuInitError::InvalidConfiguration {
-                        message: "CUBECL_WGPU_MAX_TASKS must be a positive integer".into(),
-                    })?,
-                Err(std::env::VarError::NotPresent) => 128,
-                Err(err) => {
-                    return Err(WgpuInitError::InvalidConfiguration {
-                        message: err.to_string(),
-                    });
-                }
-            },
-        };
+        let tasks_max = resolve_tasks_max(tasks_max, || std::env::var("CUBECL_WGPU_MAX_TASKS"))?;
         let options = Self {
             tasks_max,
             memory_config: MemoryConfiguration::default(),
@@ -460,6 +478,49 @@ impl RuntimeOptions {
             });
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod options_tests {
+    use super::*;
+
+    #[test]
+    fn tasks_max_defaults_to_small_decode_friendly_batches() {
+        assert_eq!(DEFAULT_TASKS_MAX, 16);
+        assert_eq!(
+            resolve_tasks_max(None, || Err(std::env::VarError::NotPresent)).unwrap(),
+            16
+        );
+    }
+
+    #[test]
+    fn tasks_max_env_override_and_validation() {
+        assert_eq!(
+            resolve_tasks_max(None, || Ok("32".to_string())).unwrap(),
+            32
+        );
+        assert_eq!(
+            resolve_tasks_max(None, || Ok("2048".to_string())).unwrap(),
+            2048
+        );
+        assert!(matches!(
+            resolve_tasks_max(None, || Ok("not-a-number".to_string())),
+            Err(WgpuInitError::InvalidConfiguration { .. })
+        ));
+        assert_eq!(
+            resolve_tasks_max(Some(7), || panic!("explicit value must not read env")).unwrap(),
+            7
+        );
+        assert_eq!(
+            RuntimeOptions::with_tasks_max(Some(32)).unwrap().tasks_max,
+            32
+        );
+        assert!(RuntimeOptions::with_tasks_max(Some(0)).is_err());
+        assert!(matches!(
+            resolve_tasks_max(None, || Err(std::env::VarError::NotUnicode("?".into()))),
+            Err(WgpuInitError::InvalidConfiguration { .. })
+        ));
     }
 }
 
