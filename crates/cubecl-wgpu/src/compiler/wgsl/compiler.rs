@@ -291,4 +291,79 @@ mod tests {
             "@compute @workgroup_size(64, 1, 1)"
         );
     }
+
+    /// A unit's packed dot product of one lane.
+    #[cube(launch)]
+    fn dp4a_lane(a: &[i32], b: &[i32], out: &mut [i32]) {
+        let i = ABSOLUTE_POS as usize;
+        if i < 64usize {
+            out[i] = dp4a(a[i], b[i], out[i]);
+        }
+    }
+
+    fn compile_dp4a(supports_wgsl_dp4a: bool) -> String {
+        use std::sync::Arc;
+
+        use cubecl_core::{
+            CubeKernel,
+            ir::{
+                ElemType, IntKind, UIntKind,
+                features::TypeUsage,
+                settings::{ExecutionMode, KernelSettings},
+            },
+            runtime_tests::offline::offline_device_properties,
+        };
+
+        let mut properties = offline_device_properties(32);
+        properties.register_address_type(AddressType::U32);
+        for ty in [
+            ElemType::Index,
+            ElemType::Int(IntKind::I32),
+            ElemType::UInt(UIntKind::U32),
+            ElemType::Bool,
+        ] {
+            properties.register_type_usage(ty, TypeUsage::all());
+        }
+        let kernel = dp4a_lane::Dp4aLane::new(
+            KernelSettings::new(
+                *CubeDim::new_1d(64),
+                ExecutionMode::Unchecked,
+                AddressType::U32,
+            ),
+            Arc::new(properties),
+            Arc::new(TargetProperties::default()),
+            BufferCompilationArg { inplace: None },
+            BufferCompilationArg { inplace: None },
+            BufferCompilationArg { inplace: None },
+        );
+        let options = cubecl_core::WgpuCompilationOptions {
+            supports_wgsl_dp4a,
+            ..Default::default()
+        };
+        WgslCompiler
+            .compile(kernel.define(), &options)
+            .expect("the kernel compiles")
+            .to_string()
+    }
+
+    /// Native Naga has `dot4I8Packed` and lowers it to the target's own packed dot product, so
+    /// the compiler emits it in place of the shift-and-multiply polyfill.
+    #[test]
+    fn dp4a_lowers_to_dot4_i8_packed_when_the_target_has_it() {
+        let native = compile_dp4a(true);
+        assert_eq!(
+            native.matches("dot4I8Packed(").count(),
+            1,
+            "expected one packed dot per lane:\n{native}"
+        );
+        assert!(
+            !native.contains("0x80u"),
+            "expected the polyfill gone:\n{native}"
+        );
+        let polyfill = compile_dp4a(false);
+        assert!(
+            !polyfill.contains("dot4I8Packed"),
+            "the fallback must keep the polyfill:\n{polyfill}"
+        );
+    }
 }

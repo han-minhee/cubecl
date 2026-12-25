@@ -145,6 +145,7 @@ mod tests {
             supports_u64: true,
             supports_vulkan_compiler: true,
             supports_msl_compiler: false,
+            supports_wgsl_dp4a: false,
             vulkan: VulkanCompilationOptions {
                 max_spirv_version: (1, 6),
                 max_vector_size: 4,

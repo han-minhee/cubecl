@@ -67,6 +67,11 @@ pub fn register_wgsl_features(
     if props.supports_type(ElemType::UInt(UIntKind::U64)) {
         comp_options.supports_u64 = true;
     }
+    // Native Naga parses `dot4I8Packed` without an enable directive and lowers it to the target's
+    // own packed dot product (HLSL `dot4add_i8packed` from shader model 6.4, SPIR-V `OpSDot`).
+    // Browser validators gate the builtin behind the `packed_4x8_integer_dot_product` language
+    // extension, which Naga rejects, so wasm keeps the polyfill.
+    comp_options.supports_wgsl_dp4a = !cfg!(target_family = "wasm");
 }
 
 pub fn register_types(props: &mut DeviceProperties, adapter: &wgpu::Adapter) {

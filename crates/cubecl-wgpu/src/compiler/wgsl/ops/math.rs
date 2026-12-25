@@ -12,16 +12,84 @@ use crate::compiler::wgsl::{
 
 wasm_inventory_root!(IAddOp);
 
+/// WGSL's `dot4I8Packed`: the signed four-byte dot product of two `u32` words, one instruction on
+/// targets that have one (HLSL `dot4add_i8packed` from shader model 6.4, SPIR-V `OpSDot`).
+#[cube_op(name = "wgsl.dot4_i8_packed")]
+#[result_ty(fixed = IntegerType::get(ctx, 32, Signedness::Signed).to_handle())]
+pub struct WgslDot4I8PackedOp {
+    pub a: Value,
+    pub b: Value,
+}
+
+wgsl_op_with_out!(WgslDot4I8PackedOp; |op, ctx| {
+    format!(
+        "dot4I8Packed({}, {})",
+        op.a(ctx).name(ctx),
+        op.b(ctx).name(ctx)
+    )
+});
+
+/// `dot4I8Packed` takes `u32` words; the packed signed bytes in `value` keep their bits.
+fn as_word(scope: &Scope, value: Value) -> Value {
+    let word = IntegerType::get(scope.ctx(), 32, Signedness::Unsigned).to_handle();
+    if value.get_type(scope.ctx()) == word {
+        value
+    } else {
+        let cast =
+            cubecl_ir::dialect::general::ReinterpretCastOp::new(scope.ctx_mut(), word, value);
+        scope.register_with_result(&cast)
+    }
+}
+
+fn dot4_i8_packed(scope: &Scope, a: Value, b: Value) -> Value {
+    let (a, b) = (as_word(scope, a), as_word(scope, b));
+    let dot = WgslDot4I8PackedOp::new(scope.ctx_mut(), a, b);
+    scope.register_with_result(&dot)
+}
+
 #[op_interface_impl]
 impl LowerOp for Dp4aOp {
     fn lower(&self, scope: &Scope) -> Vec<Value> {
         let ctx = scope.ctx();
-        vec![expand_dp4a_polyfill(
-            scope,
-            self.a(ctx),
-            self.b(ctx),
-            self.c(ctx),
-        )]
+        if !ctx.aux_ty::<WgpuCompilationOptions>().supports_wgsl_dp4a {
+            return vec![expand_dp4a_polyfill(
+                scope,
+                self.a(ctx),
+                self.b(ctx),
+                self.c(ctx),
+            )];
+        }
+        let (a, b, c) = (self.a(ctx), self.b(ctx), self.c(ctx));
+        let lanes = a.vector_size(ctx);
+        if lanes == 1 {
+            let dot = dot4_i8_packed(scope, a, b);
+            let sum = IAddOp::new(scope.ctx_mut(), dot, c);
+            return vec![scope.register_with_result(&sum)];
+        }
+        // WGSL has no packed dot over vectors, so each lane is taken on its own.
+        let mut out = c;
+        for lane in 0..lanes {
+            let extract = |value| {
+                let op = cubecl_ir::dialect::vector::CompositeExtractOp::new(
+                    scope.ctx_mut(),
+                    value,
+                    lane,
+                );
+                scope.register_with_result(&op)
+            };
+            let (a, b, c) = (extract(a), extract(b), extract(c));
+            let dot = dot4_i8_packed(scope, a, b);
+            let sum = IAddOp::new(scope.ctx_mut(), dot, c);
+            let sum = scope.register_with_result(&sum);
+            let insert = cubecl_ir::dialect::vector::CompositeInsertOp::new(
+                scope.ctx_mut(),
+                out,
+                sum,
+                lane,
+            );
+            out = scope.register_with_result(&insert);
+        }
+        vec![out]
     }
 }
 

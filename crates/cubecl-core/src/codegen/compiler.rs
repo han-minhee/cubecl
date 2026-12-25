@@ -5,6 +5,12 @@ pub struct WgpuCompilationOptions {
     /// Whether the Vulkan compiler is supported or we need to fall back to WGSL
     pub supports_vulkan_compiler: bool,
     pub supports_msl_compiler: bool,
+    /// Whether the WGSL compiler lowers `dp4a` to WGSL's `dot4I8Packed` builtin instead of the
+    /// shift-and-multiply polyfill. Native Naga accepts the builtin on every backend it targets,
+    /// emitting HLSL's `dot4add_i8packed` at shader model 6.4 and up with its own fallback below
+    /// that. Browser WebGPU validators require the `packed_4x8_integer_dot_product` language
+    /// extension instead, so wasm targets keep this off.
+    pub supports_wgsl_dp4a: bool,
 
     pub vulkan: VulkanCompilationOptions,
 }
