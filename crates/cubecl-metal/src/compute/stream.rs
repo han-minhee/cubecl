@@ -3,7 +3,8 @@ use crate::compute::capture::RecordedDispatch;
 use crate::compute::driver::MetalBindings;
 use crate::compute::pipelines::MetalCompiledKernel;
 use crate::dispatch_barriers::{
-    BarrierDecision, BufferUse, DispatchAccess, DispatchMode, EncoderBarriers,
+    AdaptiveConcurrency, BarrierDecision, BufferUse, ConcurrentSetting, DispatchAccess,
+    DispatchMode, EncoderBarriers,
 };
 use crate::memory::{MetalResource, MetalStorage};
 use cubecl_common::sync::Mutex;
@@ -420,10 +421,13 @@ pub struct MetalQueue {
     /// Device-specific batch flush thresholds.
     max_ops_per_batch: usize,
     max_mb_per_batch: usize,
-    /// How this stream's compute encoders dispatch their kernels: serial by
-    /// default, or concurrent (`CUBECL_METAL_CONCURRENT=1`) with
-    /// range-tracked buffer barriers.
-    dispatch_mode: DispatchMode,
+    /// How this stream picks concurrent dispatch for its compute encoders:
+    /// serial by default, forced concurrent (`CUBECL_METAL_CONCURRENT=1`), or
+    /// adaptive (`=adaptive`) with range-tracked buffer barriers.
+    concurrent_setting: ConcurrentSetting,
+    /// The adaptive policy when `concurrent_setting` is
+    /// [`ConcurrentSetting::Adaptive`], measuring hazard density per window.
+    adaptive: Option<AdaptiveConcurrency>,
     /// Ops submitted across [`in_flight`](Self::in_flight), used for pipelined back-pressure.
     submitted_ops: usize,
     /// Max submitted ops across in-flight buffers before back-pressure waits on the oldest one.
@@ -482,7 +486,19 @@ impl MetalQueue {
         };
         let info_index = bindings.buffers.len();
 
-        let mode = self.dispatch_mode;
+        let setting = self.concurrent_setting;
+        let mode = match setting {
+            ConcurrentSetting::Off => DispatchMode::Serial,
+            ConcurrentSetting::Force => DispatchMode::Concurrent,
+            ConcurrentSetting::Adaptive => self
+                .adaptive
+                .as_ref()
+                .map_or(DispatchMode::Serial, AdaptiveConcurrency::preferred),
+        };
+        let track_access = setting != ConcurrentSetting::Off;
+        let threadgroups = u64::from(count.0)
+            .saturating_mul(u64::from(count.1))
+            .saturating_mul(u64::from(count.2));
         let batch = self.batch();
         let mut new_bytes = 0usize;
         for resource in &bindings.buffers {
@@ -503,9 +519,10 @@ impl MetalQueue {
         } = batch.compute_with_state(mode);
         // On a concurrent encoder dispatches may overlap, so a dispatch that
         // conflicts with anything encoded since the last barrier needs a
-        // buffer barrier before it. A serial encoder orders its own
-        // dispatches, so its tracker is never consulted.
-        let needs_barrier = if mode.is_concurrent() {
+        // buffer barrier before it. Adaptive concurrency also tracks access on
+        // serial encoders to measure the window's hazard density; the default
+        // serial mode skips the tracker entirely.
+        let conflict = if track_access {
             let mut access = DispatchAccess::new();
             for (index, resource) in bindings.buffers.iter().enumerate() {
                 let usage = match kernel.io.as_ref().and_then(|io| io.get(index).copied()) {
@@ -517,10 +534,11 @@ impl MetalQueue {
                 let buffer = core::ptr::from_ref(resource.buffer()) as usize;
                 access.add_slice(buffer, resource.offset(), resource.size(), usage);
             }
-            barriers.before_dispatch(&access) == BarrierDecision::BufferBarrier
+            barriers.track(&access) == BarrierDecision::BufferBarrier
         } else {
             false
         };
+        let needs_barrier = mode.is_concurrent() && conflict;
         let same_pipeline = last_pipeline
             .as_ref()
             .is_some_and(|prev| Retained::as_ptr(prev) == Retained::as_ptr(&kernel.pipeline));
@@ -589,6 +607,19 @@ impl MetalQueue {
             kernel.threads_per_threadgroup(),
         );
         batch.temporaries.extend(info_buffer);
+
+        if let Some(adaptive) = self.adaptive.as_mut()
+            && let Some(decision) = adaptive.record(conflict, threadgroups)
+        {
+            log::debug!(
+                "metal: adaptive concurrent window: {} dispatches, {} conflict-free, avg {} threadgroups -> {:?}{}",
+                decision.dispatches,
+                decision.independent,
+                decision.avg_threadgroups,
+                decision.mode,
+                if decision.changed { " (changed)" } else { "" }
+            );
+        }
 
         self.encoded(1, new_bytes);
         Ok(())
@@ -1243,6 +1274,9 @@ impl EventStreamSyncer for MetalEventStreamSyncer {
         // overrides for tuning and A/B runs (see `batch_limits`).
         let arch = (*self.device).architecture().name().to_string();
         let limits = BatchLimits::from_env(&arch);
+        let concurrent_setting = ConcurrentSetting::from_env();
+        let adaptive =
+            (concurrent_setting == ConcurrentSetting::Adaptive).then(AdaptiveConcurrency::new);
 
         Ok(MetalStream {
             queue: Box::new(RefCell::new(MetalQueue {
@@ -1254,7 +1288,8 @@ impl EventStreamSyncer for MetalEventStreamSyncer {
                 event_counter: 0,
                 max_ops_per_batch: limits.max_ops_per_batch,
                 max_mb_per_batch: limits.max_mb_per_batch,
-                dispatch_mode: DispatchMode::from_env(),
+                concurrent_setting,
+                adaptive,
                 submitted_ops: 0,
                 max_submitted_ops: limits.max_submitted_ops,
                 max_in_flight: limits.max_in_flight,

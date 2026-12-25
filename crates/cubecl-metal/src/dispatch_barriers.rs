@@ -17,11 +17,14 @@
 use std::collections::BTreeMap;
 
 /// Environment variable that opts a process into concurrent Metal compute
-/// dispatch. Truthy values are `1`, `true`, `yes`, and `on`.
+/// dispatch. Truthy values (`1`, `true`, `yes`, `on`) force concurrent
+/// encoders; `adaptive` lets [`AdaptiveConcurrency`] choose per encoder
+/// window. Unset or any other value keeps the serial default.
 pub const CONCURRENT_ENV: &str = "CUBECL_METAL_CONCURRENT";
 
 /// Environment variable that forces serial Metal compute dispatch, overriding
-/// [`CONCURRENT_ENV`] when both are set. Used for A/B runs and bisection.
+/// [`CONCURRENT_ENV`] (including `adaptive`) when both are set. Used for A/B
+/// runs and bisection.
 pub const SERIAL_ENV: &str = "CUBECL_METAL_SERIAL";
 
 /// Environment variable that restores a full barrier on every indirect
@@ -43,32 +46,48 @@ pub enum DispatchMode {
 }
 
 impl DispatchMode {
-    /// Resolve the mode from the values of [`CONCURRENT_ENV`] and
+    /// Whether dispatches in this mode may overlap.
+    pub fn is_concurrent(self) -> bool {
+        self == Self::Concurrent
+    }
+}
+
+/// How the stream picks concurrent dispatch for its compute encoders.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ConcurrentSetting {
+    /// Serial encoders only (the default).
+    #[default]
+    Off,
+    /// Concurrent encoders with range-tracked barriers on every dispatch.
+    Force,
+    /// Concurrent encoders only while recent dispatch windows are not
+    /// barrier-heavy, as decided by [`AdaptiveConcurrency`].
+    Adaptive,
+}
+
+impl ConcurrentSetting {
+    /// Resolve the setting from the values of [`CONCURRENT_ENV`] and
     /// [`SERIAL_ENV`].
     ///
-    /// Serial is the default; a truthy serial value always wins over a truthy
-    /// concurrent value so a bisection run can force serial without unsetting
+    /// Serial is the default; a truthy serial value always wins (including
+    /// over `adaptive`) so a bisection run can force serial without unsetting
     /// the concurrent opt-in.
     pub fn resolve(concurrent: Option<&str>, serial: Option<&str>) -> Self {
         if parse_flag(serial) {
-            Self::Serial
-        } else if parse_flag(concurrent) {
-            Self::Concurrent
-        } else {
-            Self::Serial
+            return Self::Off;
+        }
+        match concurrent.map(str::trim) {
+            Some(value) if value.eq_ignore_ascii_case("adaptive") => Self::Adaptive,
+            value if parse_flag(value) => Self::Force,
+            _ => Self::Off,
         }
     }
 
-    /// Resolve the mode from this process's environment.
+    /// Resolve the setting from this process's environment.
     pub fn from_env() -> Self {
         let concurrent = std::env::var(CONCURRENT_ENV).ok();
         let serial = std::env::var(SERIAL_ENV).ok();
         Self::resolve(concurrent.as_deref(), serial.as_deref())
-    }
-
-    /// Whether dispatches in this mode may overlap.
-    pub fn is_concurrent(self) -> bool {
-        self == Self::Concurrent
     }
 }
 
@@ -443,6 +462,13 @@ impl EncoderBarriers {
             BarrierDecision::None
         }
     }
+
+    /// Record `access` and report the barrier a concurrent encoder would
+    /// need, regardless of this encoder's mode. Adaptive concurrency calls
+    /// this on serial encoders too to measure hazard density.
+    pub fn track(&mut self, access: &DispatchAccess) -> BarrierDecision {
+        self.tracker.before_dispatch(access)
+    }
 }
 
 /// Plan the barrier flags for a sequence of dispatches encoded into one
@@ -460,6 +486,99 @@ pub fn plan_barriers<'a>(accesses: impl IntoIterator<Item = &'a DispatchAccess>)
         .into_iter()
         .map(|access| tracker.before_dispatch(access) == BarrierDecision::BufferBarrier)
         .collect()
+}
+
+/// Dispatches in one adaptive window before re-evaluating the mode.
+pub const ADAPTIVE_WINDOW: u32 = 32;
+
+/// What one closed adaptive window observed and decided.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AdaptiveDecision {
+    /// Preferred encoder mode for the next window.
+    pub mode: DispatchMode,
+    /// Whether the preferred mode changed at this boundary.
+    pub changed: bool,
+    /// Dispatches observed in the window.
+    pub dispatches: u32,
+    /// Dispatches that would not have needed a barrier (the first dispatch
+    /// of each barrier epoch counts as independent).
+    pub independent: u32,
+    /// Mean threadgroups per dispatch in the window.
+    pub avg_threadgroups: u64,
+}
+
+/// Adaptive concurrent-dispatch policy.
+///
+/// Starts serial and measures, per window, how many dispatches would have
+/// needed a barrier in concurrent mode. Windows with at least a quarter of
+/// independent dispatches prefer concurrent encoders; windows with fewer than
+/// an eighth switch back to serial; the band in between keeps the current
+/// mode as hysteresis. Explicit barriers only pay off when enough independent
+/// dispatches can overlap, while a chain that needs a barrier on almost every
+/// dispatch is cheaper on a serial encoder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AdaptiveConcurrency {
+    preferred: DispatchMode,
+    dispatches: u32,
+    independent: u32,
+    threadgroups: u64,
+}
+
+impl Default for AdaptiveConcurrency {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl AdaptiveConcurrency {
+    /// A serial-first policy with an empty window.
+    pub fn new() -> Self {
+        Self {
+            preferred: DispatchMode::Serial,
+            dispatches: 0,
+            independent: 0,
+            threadgroups: 0,
+        }
+    }
+
+    /// The preferred encoder mode at this point.
+    pub fn preferred(&self) -> DispatchMode {
+        self.preferred
+    }
+
+    /// Record one dispatch: `conflict` is whether it would need a barrier
+    /// after the prior epoch, and `threadgroups` is its grid size. Returns
+    /// the closed window's decision once [`ADAPTIVE_WINDOW`] dispatches have
+    /// accumulated.
+    pub fn record(&mut self, conflict: bool, threadgroups: u64) -> Option<AdaptiveDecision> {
+        self.dispatches += 1;
+        if !conflict {
+            self.independent += 1;
+        }
+        self.threadgroups = self.threadgroups.saturating_add(threadgroups);
+        if self.dispatches < ADAPTIVE_WINDOW {
+            return None;
+        }
+        let dispatches = self.dispatches;
+        let independent = self.independent;
+        let avg_threadgroups = self.threadgroups / u64::from(dispatches);
+        let previous = self.preferred;
+        if independent * 4 >= dispatches {
+            self.preferred = DispatchMode::Concurrent;
+        } else if independent * 8 < dispatches {
+            self.preferred = DispatchMode::Serial;
+        }
+        self.dispatches = 0;
+        self.independent = 0;
+        self.threadgroups = 0;
+        Some(AdaptiveDecision {
+            mode: self.preferred,
+            changed: self.preferred != previous,
+            dispatches,
+            independent,
+            avg_threadgroups,
+        })
+    }
 }
 
 #[cfg(test)]
@@ -888,16 +1007,29 @@ mod tests {
     }
 
     #[test]
-    fn mode_resolution_defaults_to_serial_and_serial_overrides() {
-        assert_eq!(DispatchMode::resolve(None, None), DispatchMode::Serial);
+    fn concurrent_setting_resolution_defaults_to_serial_and_serial_overrides() {
+        assert_eq!(
+            ConcurrentSetting::resolve(None, None),
+            ConcurrentSetting::Off
+        );
         for truthy in ["1", "true", "TRUE", " yes ", "on"] {
             assert_eq!(
-                DispatchMode::resolve(Some(truthy), None),
-                DispatchMode::Concurrent
+                ConcurrentSetting::resolve(Some(truthy), None),
+                ConcurrentSetting::Force
             );
             assert_eq!(
-                DispatchMode::resolve(Some("1"), Some(truthy)),
-                DispatchMode::Serial
+                ConcurrentSetting::resolve(Some("1"), Some(truthy)),
+                ConcurrentSetting::Off
+            );
+            assert_eq!(
+                ConcurrentSetting::resolve(Some("adaptive"), Some(truthy)),
+                ConcurrentSetting::Off
+            );
+        }
+        for adaptive in ["adaptive", "ADAPTIVE", " Adaptive "] {
+            assert_eq!(
+                ConcurrentSetting::resolve(Some(adaptive), None),
+                ConcurrentSetting::Adaptive
             );
         }
         for falsy in [
@@ -908,16 +1040,25 @@ mod tests {
             Some("off"),
             Some("no"),
             Some("2"),
+            Some("adapt"),
         ] {
-            assert_eq!(DispatchMode::resolve(falsy, None), DispatchMode::Serial);
+            assert_eq!(
+                ConcurrentSetting::resolve(falsy, None),
+                ConcurrentSetting::Off
+            );
         }
         assert_eq!(
-            DispatchMode::resolve(Some("1"), Some("0")),
-            DispatchMode::Concurrent
+            ConcurrentSetting::resolve(Some("1"), Some("0")),
+            ConcurrentSetting::Force
+        );
+        assert_eq!(
+            ConcurrentSetting::resolve(Some("adaptive"), Some("0")),
+            ConcurrentSetting::Adaptive
         );
         assert!(!DispatchMode::Serial.is_concurrent());
         assert!(DispatchMode::Concurrent.is_concurrent());
     }
+
     #[test]
     fn graph_full_barriers_reads_truthy_values() {
         for truthy in ["1", "true", "TRUE", " yes ", "on"] {
@@ -972,6 +1113,116 @@ mod tests {
         assert_eq!(
             plan_barriers(accesses.iter()),
             vec![false, false, true, true]
+        );
+    }
+
+    fn record_window(
+        policy: &mut AdaptiveConcurrency,
+        independent: u32,
+        threadgroups: u64,
+    ) -> Option<AdaptiveDecision> {
+        let mut decision = None;
+        for index in 0..ADAPTIVE_WINDOW {
+            decision = policy.record(index >= independent, threadgroups);
+        }
+        decision
+    }
+
+    #[test]
+    fn adaptive_policy_starts_serial_and_enables_on_independent_windows() {
+        let mut policy = AdaptiveConcurrency::new();
+        assert_eq!(policy.preferred(), DispatchMode::Serial);
+        for _ in 0..ADAPTIVE_WINDOW - 1 {
+            assert_eq!(policy.record(false, 128), None);
+        }
+        assert_eq!(policy.preferred(), DispatchMode::Serial);
+        let decision = policy.record(false, 128).expect("window closes");
+        assert_eq!(decision.mode, DispatchMode::Concurrent);
+        assert!(decision.changed);
+        assert_eq!(decision.dispatches, ADAPTIVE_WINDOW);
+        assert_eq!(decision.independent, ADAPTIVE_WINDOW);
+        assert_eq!(decision.avg_threadgroups, 128);
+        assert_eq!(policy.preferred(), DispatchMode::Concurrent);
+
+        // An all-conflict window from a fresh policy never enables concurrent.
+        let mut policy = AdaptiveConcurrency::new();
+        let decision = record_window(&mut policy, 0, 64).unwrap();
+        assert_eq!(decision.mode, DispatchMode::Serial);
+        assert!(!decision.changed);
+        assert_eq!(decision.independent, 0);
+
+        // Exactly a quarter independent enables.
+        let mut policy = AdaptiveConcurrency::new();
+        let decision = record_window(&mut policy, 8, 32).unwrap();
+        assert_eq!(decision.mode, DispatchMode::Concurrent);
+        assert_eq!(decision.independent, 8);
+
+        // 7/32 (21.9%) is in the hysteresis band: serial stays serial.
+        let mut policy = AdaptiveConcurrency::new();
+        let decision = record_window(&mut policy, 7, 32).unwrap();
+        assert_eq!(decision.mode, DispatchMode::Serial);
+    }
+
+    #[test]
+    fn adaptive_policy_disables_only_when_barrier_heavy_with_hysteresis() {
+        let mut policy = AdaptiveConcurrency::new();
+        assert_eq!(
+            record_window(&mut policy, ADAPTIVE_WINDOW, 16)
+                .unwrap()
+                .mode,
+            DispatchMode::Concurrent
+        );
+
+        // 3/32 independent (< 1/8) switches back to serial.
+        let decision = record_window(&mut policy, 3, 16).unwrap();
+        assert_eq!(decision.mode, DispatchMode::Serial);
+        assert!(decision.changed);
+        assert_eq!(decision.independent, 3);
+
+        // Re-enable; 4/32 (exactly 1/8) stays concurrent in the hysteresis
+        // band.
+        assert_eq!(
+            record_window(&mut policy, ADAPTIVE_WINDOW, 16)
+                .unwrap()
+                .mode,
+            DispatchMode::Concurrent
+        );
+        let decision = record_window(&mut policy, 4, 16).unwrap();
+        assert_eq!(decision.mode, DispatchMode::Concurrent);
+        assert!(!decision.changed);
+
+        // 4/32 independent from serial stays serial (below the enable
+        // threshold).
+        let mut policy = AdaptiveConcurrency::new();
+        let decision = record_window(&mut policy, 4, 16).unwrap();
+        assert_eq!(decision.mode, DispatchMode::Serial);
+        assert!(!decision.changed);
+    }
+
+    #[test]
+    fn track_reports_hazards_on_a_serial_encoder() {
+        let mut serial = EncoderBarriers::new(DispatchMode::Serial);
+        assert_eq!(
+            serial.track(&access(&[], &[range(1, 0, 10)])),
+            BarrierDecision::None
+        );
+        assert_eq!(
+            serial.track(&access(&[range(1, 5, 6)], &[])),
+            BarrierDecision::BufferBarrier
+        );
+        assert_eq!(
+            serial.before_dispatch(&access(&[range(1, 5, 6)], &[])),
+            BarrierDecision::None
+        );
+
+        let mut concurrent = EncoderBarriers::new(DispatchMode::Concurrent);
+        assert_eq!(
+            concurrent.track(&access(&[], &[range(1, 0, 10)])),
+            BarrierDecision::None
+        );
+        assert_eq!(
+            concurrent.track(&access(&[range(1, 5, 6)], &[])),
+            BarrierDecision::BufferBarrier
         );
     }
 }
