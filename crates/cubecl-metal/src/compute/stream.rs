@@ -1,3 +1,4 @@
+use crate::batch_limits::BatchLimits;
 use crate::compute::capture::RecordedDispatch;
 use crate::compute::driver::MetalBindings;
 use crate::compute::pipelines::MetalCompiledKernel;
@@ -37,15 +38,6 @@ use std::sync::Arc;
 /// The most metadata a dispatch hands the encoder inline; Metal's limit for
 /// `setBytes`. Anything larger rides a buffer of its own.
 const MAX_INLINE_INFO_BYTES: usize = 4096;
-
-/// Maximum committed command buffers allowed in flight on desktop/laptop tiers before back-pressure
-/// waits on the oldest one. Kept well below Metal's 64-buffer per-queue pool while keeping enough
-/// batches queued ahead that the GPU never drains idle between submissions.
-const MAX_IN_FLIGHT_BUFFER_COUNT: usize = 8;
-
-/// Dispatches accumulated before flushing the first batch on an otherwise idle stream, so the GPU
-/// starts executing promptly while the CPU encodes subsequent larger batches in parallel.
-const IDLE_KICK_OP_COUNT: usize = 12;
 
 /// Whether Metal has finished executing `cmd_buf` (either normally or with an error).
 fn is_command_buffer_finished(cmd_buf: &ProtocolObject<dyn MTLCommandBuffer>) -> bool {
@@ -438,6 +430,9 @@ pub struct MetalQueue {
     max_submitted_ops: usize,
     /// Max committed command buffers allowed in flight simultaneously.
     max_in_flight: usize,
+    /// Dispatches accumulated before an idle GPU kicks the open batch early
+    /// (`0` disables the idle kick).
+    idle_kick_ops: usize,
     /// Committed command buffers in FIFO order with each buffer's dispatch count (Arrival Usage:
     /// pushed at the back on commit, popped from the front as buffers finish or on back-pressure).
     in_flight: VecDeque<(Retained<ProtocolObject<dyn MTLCommandBuffer>>, usize)>,
@@ -605,8 +600,9 @@ impl MetalQueue {
         self.batch_ops += ops;
         self.batch_bytes += bytes;
 
-        let gpu_idle_kick = self.batch_ops >= IDLE_KICK_OP_COUNT
-            && self.batch_ops.is_multiple_of(IDLE_KICK_OP_COUNT)
+        let gpu_idle_kick = self.idle_kick_ops > 0
+            && self.batch_ops >= self.idle_kick_ops
+            && self.batch_ops.is_multiple_of(self.idle_kick_ops)
             && self.batch_ops < self.max_ops_per_batch
             && self
                 .in_flight
@@ -1243,18 +1239,10 @@ impl EventStreamSyncer for MetalEventStreamSyncer {
             MemoryManagementOptions::new("Metal Host Memory").mode(MemoryAllocationMode::Auto),
         );
 
-        // Tier batch limits by GPU architecture: the architecture name's last
-        // character encodes the tier ('p' phone, 'g' base/pro, 's' max, 'd' ultra).
-        // Base/pro ('g') uses tighter command-buffer limits to stay well under macOS
-        // IOGPU watchdog timeouts when resident weights approach working-set capacity.
+        // Tier batch limits by GPU architecture, with optional environment
+        // overrides for tuning and A/B runs (see `batch_limits`).
         let arch = (*self.device).architecture().name().to_string();
-        let (max_ops_per_batch, max_mb_per_batch, max_submitted_ops, max_in_flight) =
-            match arch.chars().last() {
-                Some('s' | 'd') => (128, 2048, 4096, MAX_IN_FLIGHT_BUFFER_COUNT), // max, ultra
-                Some('p') => (64, 512, 1024, 4),                                  // phone
-                Some('g') => (64, 384, 512, 3),                                   // base, pro
-                _ => (64, 512, 1024, 4),                                          // unrecognized
-            };
+        let limits = BatchLimits::from_env(&arch);
 
         Ok(MetalStream {
             queue: Box::new(RefCell::new(MetalQueue {
@@ -1264,13 +1252,14 @@ impl EventStreamSyncer for MetalEventStreamSyncer {
                 batch_bytes: 0,
                 shared_event,
                 event_counter: 0,
-                max_ops_per_batch,
-                max_mb_per_batch,
+                max_ops_per_batch: limits.max_ops_per_batch,
+                max_mb_per_batch: limits.max_mb_per_batch,
                 dispatch_mode: DispatchMode::from_env(),
                 submitted_ops: 0,
-                max_submitted_ops,
-                max_in_flight,
-                in_flight: VecDeque::with_capacity(max_in_flight + 1),
+                max_submitted_ops: limits.max_submitted_ops,
+                max_in_flight: limits.max_in_flight,
+                idle_kick_ops: limits.idle_kick_ops,
+                in_flight: VecDeque::with_capacity(limits.max_in_flight + 1),
                 pending_readback_gates: Vec::new(),
                 last_completion: None,
                 profile_windows: ProfileWindows::default(),

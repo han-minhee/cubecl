@@ -1,7 +1,8 @@
 // Metal itself only exists on Apple platforms: the runtime modules and the
 // Metal bindings they need are target-gated so workspace-wide builds and
 // clippy work on any host. The platform-independent dispatch-barrier tracker
-// compiles and is unit-tested everywhere.
+// and batch-limit resolution compile and are unit-tested everywhere.
+pub mod batch_limits;
 pub mod dispatch_barriers;
 
 #[cfg(target_vendor = "apple")]
