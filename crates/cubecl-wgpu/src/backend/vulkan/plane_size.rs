@@ -198,6 +198,8 @@ mod tests {
     use super::*;
 
     const MAX_UNITS_PER_CUBE: u32 = 1024;
+    /// AMD's PCI vendor id, which prefers the widest plane.
+    const AMD_VENDOR_ID: u32 = 0x1002;
 
     fn rdna() -> vk::PhysicalDeviceSubgroupSizeControlProperties<'static> {
         vk::PhysicalDeviceSubgroupSizeControlProperties::default()
@@ -209,24 +211,36 @@ mod tests {
 
     #[test]
     fn a_range_asks_for_its_widest_plane() {
-        assert_eq!(requested_plane_size(&rdna(), MAX_UNITS_PER_CUBE), Some(64));
+        assert_eq!(
+            requested_plane_size(&rdna(), AMD_VENDOR_ID, MAX_UNITS_PER_CUBE),
+            Some(64)
+        );
     }
 
     #[test]
     fn a_single_size_asks_for_nothing() {
         let sizes = rdna().min_subgroup_size(64);
-        assert_eq!(requested_plane_size(&sizes, MAX_UNITS_PER_CUBE), None);
+        assert_eq!(
+            requested_plane_size(&sizes, AMD_VENDOR_ID, MAX_UNITS_PER_CUBE),
+            None
+        );
     }
 
     #[test]
     fn a_size_compute_cannot_require_is_not_asked_for() {
         let sizes = rdna().required_subgroup_size_stages(vk::ShaderStageFlags::FRAGMENT);
-        assert_eq!(requested_plane_size(&sizes, MAX_UNITS_PER_CUBE), None);
+        assert_eq!(
+            requested_plane_size(&sizes, AMD_VENDOR_ID, MAX_UNITS_PER_CUBE),
+            None
+        );
     }
 
     #[test]
     fn a_size_the_largest_cube_does_not_fit_is_not_asked_for() {
         let sizes = rdna().max_compute_workgroup_subgroups(8);
-        assert_eq!(requested_plane_size(&sizes, MAX_UNITS_PER_CUBE), None);
+        assert_eq!(
+            requested_plane_size(&sizes, AMD_VENDOR_ID, MAX_UNITS_PER_CUBE),
+            None
+        );
     }
 }
