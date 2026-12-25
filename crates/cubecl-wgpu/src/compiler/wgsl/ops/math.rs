@@ -81,12 +81,8 @@ impl LowerOp for Dp4aOp {
             let dot = dot4_i8_packed(scope, a, b);
             let sum = IAddOp::new(scope.ctx_mut(), dot, c);
             let sum = scope.register_with_result(&sum);
-            let insert = cubecl_ir::dialect::vector::CompositeInsertOp::new(
-                scope.ctx_mut(),
-                out,
-                sum,
-                lane,
-            );
+            let insert =
+                cubecl_ir::dialect::vector::CompositeInsertOp::new(scope.ctx_mut(), out, sum, lane);
             out = scope.register_with_result(&insert);
         }
         vec![out]
