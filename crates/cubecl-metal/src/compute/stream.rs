@@ -1137,12 +1137,15 @@ impl EventStreamSyncer for MetalEventStreamSyncer {
 
         // Tier batch limits by GPU architecture: the architecture name's last
         // character encodes the tier ('p' phone, 'g' base/pro, 's' max, 'd' ultra).
+        // Base/pro ('g') uses tighter command-buffer limits to stay well under macOS
+        // IOGPU watchdog timeouts when resident weights approach working-set capacity.
         let arch = (*self.device).architecture().name().to_string();
         let (max_ops_per_batch, max_mb_per_batch, max_submitted_ops, max_in_flight) =
             match arch.chars().last() {
                 Some('s' | 'd') => (128, 2048, 4096, MAX_IN_FLIGHT_BUFFER_COUNT), // max, ultra
                 Some('p') => (64, 512, 1024, 4),                                  // phone
-                _ => (128, 2048, 4096, MAX_IN_FLIGHT_BUFFER_COUNT), // base, pro, and unrecognized
+                Some('g') => (64, 384, 512, 3),                                   // base, pro
+                _ => (64, 512, 1024, 4),                                          // unrecognized
             };
 
         Ok(MetalStream {
