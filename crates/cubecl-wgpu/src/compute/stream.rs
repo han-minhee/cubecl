@@ -44,7 +44,6 @@ use cubecl_server::{
 #[cfg(renderdoc)]
 use renderdoc::{RenderDoc, V100};
 use std::{
-    collections::VecDeque,
     future::Future,
     hash::{Hash, Hasher},
     num::NonZero,
@@ -161,10 +160,29 @@ impl<P: PipelineIdentity, B: Eq, R: ResourceKey<B>> hashbrown::Equivalent<Arc<Bi
     }
 }
 
+/// A cached bind group with its neighbours in the recency list.
+#[derive(Debug)]
+struct BindGroupCacheNode<P, B, V> {
+    key: Arc<BindGroupKey<P, B>>,
+    value: V,
+    prev: Option<usize>,
+    next: Option<usize>,
+}
+
+/// Bounded LRU cache of bind groups.
+///
+/// `entries` maps a key to its slot in `nodes`, and `nodes` holds a
+/// doubly-linked list threaded through those slots: `head` is the least
+/// recently used entry, `tail` the most recently used. Lookups, recency
+/// updates, insertions, evictions and slot reuse are all O(1); slots vacated
+/// by eviction are recycled through `free` so `nodes` never exceeds `cap`.
 #[derive(Debug)]
 struct RawBindGroupCache<P, B, V> {
-    entries: hashbrown::HashMap<Arc<BindGroupKey<P, B>>, V>,
-    order: VecDeque<Arc<BindGroupKey<P, B>>>,
+    entries: hashbrown::HashMap<Arc<BindGroupKey<P, B>>, usize>,
+    nodes: Vec<Option<BindGroupCacheNode<P, B, V>>>,
+    free: Vec<usize>,
+    head: Option<usize>,
+    tail: Option<usize>,
     cap: usize,
     dealloc_gen: u64,
 }
@@ -179,7 +197,10 @@ impl<P, B, V> RawBindGroupCache<P, B, V> {
     fn with_capacity(cap: usize) -> Self {
         Self {
             entries: hashbrown::HashMap::new(),
-            order: VecDeque::new(),
+            nodes: Vec::new(),
+            free: Vec::new(),
+            head: None,
+            tail: None,
             cap,
             dealloc_gen: 0,
         }
@@ -194,7 +215,53 @@ impl<P, B, V> RawBindGroupCache<P, B, V> {
 
     fn clear(&mut self) {
         self.entries.clear();
-        self.order.clear();
+        self.nodes.clear();
+        self.free.clear();
+        self.head = None;
+        self.tail = None;
+    }
+
+    fn node(&self, index: usize) -> &BindGroupCacheNode<P, B, V> {
+        self.nodes[index]
+            .as_ref()
+            .expect("cache index points at a live entry")
+    }
+
+    fn node_mut(&mut self, index: usize) -> &mut BindGroupCacheNode<P, B, V> {
+        self.nodes[index]
+            .as_mut()
+            .expect("cache index points at a live entry")
+    }
+
+    /// Unlink `index` from the recency list.
+    fn unlink(&mut self, index: usize) {
+        let (prev, next) = {
+            let node = self.node(index);
+            (node.prev, node.next)
+        };
+        match prev {
+            Some(prev) => self.node_mut(prev).next = next,
+            None => self.head = next,
+        }
+        match next {
+            Some(next) => self.node_mut(next).prev = prev,
+            None => self.tail = prev,
+        }
+    }
+
+    /// Append `index` as the most recently used entry.
+    fn link_back(&mut self, index: usize) {
+        let prev = self.tail;
+        {
+            let node = self.node_mut(index);
+            node.prev = prev;
+            node.next = None;
+        }
+        match prev {
+            Some(prev) => self.node_mut(prev).next = Some(index),
+            None => self.head = Some(index),
+        }
+        self.tail = Some(index);
     }
 }
 
@@ -208,17 +275,12 @@ impl<P: PipelineIdentity, B: Eq + Hash, V> RawBindGroupCache<P, B, V> {
             pipeline_id: pipeline.pipeline_id(),
             resources,
         };
-        if let Some((key, value)) = self.entries.get_key_value(&lookup) {
-            let key = key.clone();
-            if self.order.back().is_none_or(|b| !Arc::ptr_eq(b, &key)) {
-                if let Some(pos) = self.order.iter().rposition(|k| Arc::ptr_eq(k, &key)) {
-                    self.order.remove(pos);
-                }
-                self.order.push_back(key);
-            }
-            return Some(value);
+        let &index = self.entries.get(&lookup)?;
+        if self.tail != Some(index) {
+            self.unlink(index);
+            self.link_back(index);
         }
-        None
+        Some(&self.node(index).value)
     }
 
     fn insert(&mut self, pipeline: P, resources: Vec<(B, u64, u64)>, value: V) {
@@ -229,18 +291,41 @@ impl<P: PipelineIdentity, B: Eq + Hash, V> RawBindGroupCache<P, B, V> {
             pipeline,
             resources,
         });
-        if let Some(slot) = self.entries.get_mut(&key) {
-            *slot = value;
+        if let Some(&index) = self.entries.get(&key) {
+            self.node_mut(index).value = value;
             return;
         }
         while self.entries.len() >= self.cap {
-            let Some(oldest) = self.order.pop_front() else {
+            let Some(oldest) = self.head else {
                 break;
             };
-            self.entries.remove(&oldest);
+            self.evict(oldest);
         }
-        self.order.push_back(key.clone());
-        self.entries.insert(key, value);
+        let index = match self.free.pop() {
+            Some(index) => index,
+            None => {
+                self.nodes.push(None);
+                self.nodes.len() - 1
+            }
+        };
+        self.nodes[index] = Some(BindGroupCacheNode {
+            key: key.clone(),
+            value,
+            prev: None,
+            next: None,
+        });
+        self.entries.insert(key, index);
+        self.link_back(index);
+    }
+
+    /// Drop the entry at `index`, freeing its slot for reuse.
+    fn evict(&mut self, index: usize) {
+        self.unlink(index);
+        let node = self.nodes[index]
+            .take()
+            .expect("cache index points at a live entry");
+        self.entries.remove(&node.key);
+        self.free.push(index);
     }
 }
 
@@ -291,7 +376,7 @@ pub struct WgpuStream {
     compute_pass: Option<wgpu::ComputePass<'static>>,
     /// Pipeline currently bound on `compute_pass`; reset whenever `compute_pass` is dropped.
     last_pipeline: Option<Arc<ComputePipeline>>,
-    /// Bounded FIFO cache of recently bound `wgpu::BindGroup` objects for non-shared launches.
+    /// Bounded LRU cache of recently bound `wgpu::BindGroup` objects for non-shared launches.
     bind_group_cache: BindGroupCache,
     timings: Timings,
     tasks_count: usize,
@@ -1548,6 +1633,7 @@ use __submission_load_wasm::*;
 #[cfg(test)]
 mod bind_group_cache_tests {
     use super::*;
+    use std::time::Instant;
 
     impl PipelineIdentity for usize {
         fn pipeline_id(&self) -> usize {
@@ -1555,17 +1641,146 @@ mod bind_group_cache_tests {
         }
     }
 
+    type TestCache = RawBindGroupCache<usize, u64, u32>;
+    type TestResources = Vec<(u64, u64, u64)>;
+
+    fn test_resources(key: usize) -> TestResources {
+        vec![(key as u64, 0, 64), (key as u64 + 1, 128, 32)]
+    }
+
+    fn filled_cache(entries: usize) -> (TestCache, Vec<TestResources>) {
+        let mut cache = TestCache::with_capacity(entries);
+        let resources = (0..entries)
+            .map(test_resources)
+            .collect::<Vec<TestResources>>();
+        for (pipeline, resources) in resources.iter().enumerate() {
+            cache.insert(pipeline, resources.clone(), pipeline as u32);
+        }
+        (cache, resources)
+    }
+
+    /// Look up every entry once per cycle, the access order a decode token's
+    /// launch sequence repeats. Each hit is far from the most-recently-used
+    /// end of the LRU order, which is the worst case for a linear move-to-back.
+    fn bench_cycle_hits(cache: &mut TestCache, resources: &[TestResources], ops: usize) -> f64 {
+        let entries = resources.len();
+        for index in 0..ops.min(entries) {
+            std::hint::black_box(cache.get(&index, &resources[index]));
+        }
+        let start = Instant::now();
+        for index in 0..ops {
+            let key = index % entries;
+            std::hint::black_box(cache.get(&key, &resources[key]));
+        }
+        start.elapsed().as_nanos() as f64 / ops as f64
+    }
+
+    /// Repeatedly look up the same entry, which is already the most recently
+    /// used and needs no order update.
+    fn bench_repeat_hit(cache: &mut TestCache, resources: &[TestResources], ops: usize) -> f64 {
+        let key = resources.len() - 1;
+        for _ in 0..ops.min(resources.len()) {
+            std::hint::black_box(cache.get(&key, &resources[key]));
+        }
+        let start = Instant::now();
+        for _ in 0..ops {
+            std::hint::black_box(cache.get(&key, &resources[key]));
+        }
+        start.elapsed().as_nanos() as f64 / ops as f64
+    }
+
+    /// Look up keys that are not in the cache, with the cache at full size.
+    fn bench_misses(cache: &mut TestCache, entries: usize, ops: usize) -> f64 {
+        let missing = [(u64::MAX, 0, 8)];
+        for key in 0..ops.min(entries) {
+            std::hint::black_box(cache.get(&key, &missing));
+        }
+        let start = Instant::now();
+        for key in 0..ops {
+            std::hint::black_box(cache.get(&(key % entries), &missing));
+        }
+        start.elapsed().as_nanos() as f64 / ops as f64
+    }
+
+    fn best_of(runs: usize, mut run: impl FnMut() -> f64) -> f64 {
+        (0..runs).map(|_| run()).fold(f64::INFINITY, f64::min)
+    }
+
     #[test]
-    fn hits_evicts_fifo_and_clears_on_dealloc_gen() {
+    fn get_cost_does_not_scale_with_cache_size() {
+        let sizes = [64usize, 256, 1024, 2048];
+        let mut cycle = Vec::new();
+        for &entries in &sizes {
+            let ops = (entries * 4).max(4096);
+            let (mut cache, resources) = filled_cache(entries);
+            let ns = best_of(3, || bench_cycle_hits(&mut cache, &resources, ops));
+            let repeat = best_of(3, || bench_repeat_hit(&mut cache, &resources, ops));
+            let miss = best_of(3, || bench_misses(&mut cache, entries, ops));
+            println!(
+                "entries={entries:4} ops={ops:5}  cycle_hit={ns:8.1} ns/op  \
+                 repeat_hit={repeat:8.1} ns/op  miss={miss:8.1} ns/op"
+            );
+            cycle.push(ns);
+        }
+        // A hit must not walk the cache: worst-case cyclic hits at 2048 entries
+        // stay within a small constant factor of hits at 64 entries. The old
+        // move-to-back `VecDeque` scan grew roughly linearly with the size.
+        let smallest = cycle[0];
+        let largest = *cycle.last().expect("at least one measured size");
+        assert!(
+            largest <= smallest * 8.0 + 500.0,
+            "bind-group cache get scales with cache size: {cycle:?} ns/op"
+        );
+    }
+
+    /// Checks the index map and the recency list agree on every live slot.
+    fn assert_consistent(cache: &TestCache) {
+        assert_eq!(
+            cache.entries.len(),
+            cache.nodes.iter().filter(|node| node.is_some()).count()
+        );
+        assert_eq!(
+            cache.nodes.iter().filter(|node| node.is_none()).count(),
+            cache.free.len()
+        );
+        let mut seen = Vec::new();
+        let mut prev = None;
+        let mut current = cache.head;
+        while let Some(index) = current {
+            let node = cache.nodes[index].as_ref().expect("live LRU node");
+            assert_eq!(node.prev, prev);
+            assert_eq!(cache.entries.get(&node.key), Some(&index));
+            seen.push(index);
+            assert!(seen.len() <= cache.nodes.len(), "cycle in LRU list");
+            prev = Some(index);
+            current = node.next;
+        }
+        assert_eq!(prev, cache.tail);
+        for (index, node) in cache.nodes.iter().enumerate() {
+            if node.is_some() {
+                assert!(seen.contains(&index), "orphaned cache slot {index}");
+            }
+        }
+        for &index in &cache.free {
+            assert!(cache.nodes[index].is_none(), "free slot {index} is live");
+        }
+    }
+
+    #[test]
+    fn hits_evict_lru_and_clear_on_dealloc_gen() {
         let mut cache: RawBindGroupCache<usize, u64, u32> = RawBindGroupCache::with_capacity(2);
         cache.insert(1, vec![(10, 0, 16)], 100);
         cache.insert(2, vec![(20, 4, 32)], 200);
+        assert_consistent(&cache);
         assert_eq!(cache.get(&1, &[(10, 0, 16)]), Some(&100));
         assert_eq!(cache.get(&1, &[(10, 0, 20)]), None);
         assert_eq!(cache.get(&2, &[(20, 4, 32)]), Some(&200));
+        assert_consistent(&cache);
 
-        // FIFO eviction removes key (1, ...).
+        // LRU eviction removes key (1, ...), the least recently used after
+        // get(2) moved key 2 back to the front of recency.
         cache.insert(3, vec![(30, 0, 8)], 300);
+        assert_consistent(&cache);
         assert_eq!(cache.get(&1, &[(10, 0, 16)]), None);
         assert_eq!(cache.get(&2, &[(20, 4, 32)]), Some(&200));
         assert_eq!(cache.get(&3, &[(30, 0, 8)]), Some(&300));
@@ -1574,12 +1789,89 @@ mod bind_group_cache_tests {
         cache.insert(2, vec![(20, 4, 32)], 201);
         assert_eq!(cache.get(&2, &[(20, 4, 32)]), Some(&201));
         assert_eq!(cache.entries.len(), 2);
+        assert_consistent(&cache);
 
         // Changing dealloc_gen clears cached entries immediately.
         cache.sync_dealloc_gen(1);
         assert_eq!(cache.entries.len(), 0);
+        assert_eq!(cache.nodes.len(), 0);
+        assert_consistent(&cache);
         assert_eq!(cache.get(&2, &[(20, 4, 32)]), None);
         assert_eq!(cache.get(&3, &[(30, 0, 8)]), None);
+    }
+
+    #[test]
+    fn lru_eviction_follows_recency_and_updates_keep_their_place() {
+        let mut cache: RawBindGroupCache<usize, u64, u32> = RawBindGroupCache::with_capacity(3);
+        cache.insert(1, vec![(10, 0, 16)], 11);
+        cache.insert(2, vec![(20, 0, 16)], 22);
+        cache.insert(3, vec![(30, 0, 16)], 33);
+        assert_consistent(&cache);
+
+        // Touch the least recently used entry; the middle one is now oldest.
+        assert_eq!(cache.get(&1, &[(10, 0, 16)]), Some(&11));
+        assert_consistent(&cache);
+        cache.insert(4, vec![(40, 0, 16)], 44);
+        assert_consistent(&cache);
+        assert_eq!(cache.get(&2, &[(20, 0, 16)]), None);
+        assert_eq!(cache.get(&1, &[(10, 0, 16)]), Some(&11));
+        assert_eq!(cache.get(&3, &[(30, 0, 16)]), Some(&33));
+        assert_eq!(cache.get(&4, &[(40, 0, 16)]), Some(&44));
+        assert_consistent(&cache);
+
+        // Updating an existing key replaces its value in place, without
+        // refreshing its recency.
+        let mut cache: RawBindGroupCache<usize, u64, u32> = RawBindGroupCache::with_capacity(2);
+        cache.insert(1, vec![(10, 0, 16)], 1);
+        cache.insert(2, vec![(20, 0, 16)], 2);
+        assert_eq!(cache.get(&1, &[(10, 0, 16)]), Some(&1)); // order: [2, 1]
+        cache.insert(2, vec![(20, 0, 16)], 22); // update keeps order [2, 1]
+        assert_consistent(&cache);
+        cache.insert(3, vec![(30, 0, 16)], 3); // evicts 2, the oldest
+        assert_consistent(&cache);
+        assert_eq!(cache.get(&2, &[(20, 0, 16)]), None);
+        assert_eq!(cache.get(&1, &[(10, 0, 16)]), Some(&1));
+        assert_eq!(cache.get(&3, &[(30, 0, 16)]), Some(&3));
+        assert_consistent(&cache);
+    }
+
+    #[test]
+    fn evicted_slots_are_reused_and_capacity_holds() {
+        let mut cache: RawBindGroupCache<usize, u64, u32> = RawBindGroupCache::with_capacity(4);
+        for key in 0..64u64 {
+            cache.insert(key as usize, vec![(key, 0, 8)], key as u32);
+            assert!(cache.entries.len() <= 4);
+            assert!(cache.nodes.len() <= 4);
+            assert_consistent(&cache);
+        }
+        for key in 0..60u64 {
+            assert_eq!(cache.get(&(key as usize), &[(key, 0, 8)]), None);
+        }
+        for key in 60..64u64 {
+            assert_eq!(
+                cache.get(&(key as usize), &[(key, 0, 8)]),
+                Some(&(key as u32))
+            );
+        }
+        assert_consistent(&cache);
+
+        // Clear returns to an empty cache that still grows on demand.
+        cache.sync_dealloc_gen(7);
+        assert_eq!(cache.entries.len(), 0);
+        assert_eq!(cache.nodes.len(), 0);
+        assert_consistent(&cache);
+        cache.insert(100, vec![(100, 0, 8)], 100);
+        assert_eq!(cache.get(&100, &[(100, 0, 8)]), Some(&100));
+        assert_eq!(cache.get(&1, &[(1, 0, 8)]), None);
+    }
+
+    #[test]
+    fn zero_capacity_cache_stores_nothing() {
+        let mut cache: RawBindGroupCache<usize, u64, u32> = RawBindGroupCache::with_capacity(0);
+        cache.insert(1, vec![(10, 0, 16)], 1);
+        assert!(cache.entries.is_empty());
+        assert!(cache.nodes.is_empty());
+        assert_eq!(cache.get(&1, &[(10, 0, 16)]), None);
     }
 
     #[test]
