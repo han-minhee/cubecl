@@ -1,6 +1,9 @@
 use crate::compute::capture::RecordedDispatch;
 use crate::compute::driver::MetalBindings;
 use crate::compute::pipelines::MetalCompiledKernel;
+use crate::dispatch_barriers::{
+    BarrierDecision, BufferUse, DispatchAccess, DispatchMode, EncoderBarriers,
+};
 use crate::memory::{MetalResource, MetalStorage};
 use cubecl_common::sync::Mutex;
 use cubecl_core::{
@@ -22,9 +25,9 @@ use cubecl_server::{
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
 use objc2_metal::{
-    MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus, MTLCommandEncoder,
-    MTLCommandQueue, MTLComputeCommandEncoder, MTLComputePipelineState, MTLDevice, MTLEvent,
-    MTLResourceOptions, MTLSharedEvent, MTLSize,
+    MTLBarrierScope, MTLBlitCommandEncoder, MTLBuffer, MTLCommandBuffer, MTLCommandBufferStatus,
+    MTLCommandEncoder, MTLCommandQueue, MTLComputeCommandEncoder, MTLComputePipelineState,
+    MTLDevice, MTLDispatchType, MTLEvent, MTLResourceOptions, MTLSharedEvent, MTLSize,
 };
 use std::cell::{RefCell, RefMut};
 use std::collections::VecDeque;
@@ -54,12 +57,21 @@ fn is_command_buffer_finished(cmd_buf: &ProtocolObject<dyn MTLCommandBuffer>) ->
 
 type BoundPipeline = Option<Retained<ProtocolObject<dyn MTLComputePipelineState>>>;
 
+/// The open compute pass's encoder and the state the batch caches for it.
+struct ComputePass<'a> {
+    encoder: &'a ProtocolObject<dyn MTLComputeCommandEncoder>,
+    last_pipeline: &'a mut BoundPipeline,
+    last_buffers: &'a mut Vec<(usize, usize)>,
+    barriers: &'a mut EncoderBarriers,
+}
+
 /// The pass a batch's command buffer has open.
 enum Pass {
     Compute {
         encoder: Retained<ProtocolObject<dyn MTLComputeCommandEncoder>>,
         last_pipeline: BoundPipeline,
         last_buffers: Vec<(usize, usize)>,
+        barriers: EncoderBarriers,
     },
     Blit(Retained<ProtocolObject<dyn MTLBlitCommandEncoder>>),
 }
@@ -158,30 +170,43 @@ impl Batch {
     }
 
     /// The batch's compute pass, opened in place of whatever pass is open.
+    ///
+    /// Always serial: graph replay encodes its indirect command buffer here,
+    /// and the encoder's zero-grid priming dispatches are ordered against it
+    /// by the serial encoder. Eager dispatches go through
+    /// [`MetalQueue::dispatch`], which opens the pass in the queue's
+    /// [`DispatchMode`].
     pub fn compute(&mut self) -> &ProtocolObject<dyn MTLComputeCommandEncoder> {
-        let (encoder, _, _) = self.compute_with_state();
-        encoder
+        self.compute_with_state(DispatchMode::Serial).encoder
     }
 
-    /// The batch's compute pass alongside its last bound pipeline and buffer slots.
-    fn compute_with_state(
-        &mut self,
-    ) -> (
-        &ProtocolObject<dyn MTLComputeCommandEncoder>,
-        &mut BoundPipeline,
-        &mut Vec<(usize, usize)>,
-    ) {
-        if !matches!(self.pass, Some(Pass::Compute { .. })) {
+    /// The batch's compute pass in `mode` alongside its last bound pipeline,
+    /// buffer slots, and barrier state.
+    ///
+    /// Reuses the open pass only when it was created for the same mode; a
+    /// mode change ends it and opens a fresh encoder with empty barrier state.
+    fn compute_with_state(&mut self, mode: DispatchMode) -> ComputePass<'_> {
+        let same_mode = matches!(
+            &self.pass,
+            Some(Pass::Compute { barriers, .. }) if barriers.mode() == mode
+        );
+        if !same_mode {
             self.end_pass();
-            let encoder = objc2::rc::autoreleasepool(|_| {
-                self.command_buffer
+            let encoder = objc2::rc::autoreleasepool(|_| match mode {
+                DispatchMode::Serial => self
+                    .command_buffer
                     .computeCommandEncoder()
-                    .expect("Failed to create compute command encoder")
+                    .expect("Failed to create compute command encoder"),
+                DispatchMode::Concurrent => self
+                    .command_buffer
+                    .computeCommandEncoderWithDispatchType(MTLDispatchType::Concurrent)
+                    .expect("Failed to create compute command encoder"),
             });
             self.pass = Some(Pass::Compute {
                 encoder,
                 last_pipeline: None,
                 last_buffers: Vec::new(),
+                barriers: EncoderBarriers::new(mode),
             });
         }
         match &mut self.pass {
@@ -189,7 +214,13 @@ impl Batch {
                 encoder,
                 last_pipeline,
                 last_buffers,
-            }) => (encoder, last_pipeline, last_buffers),
+                barriers,
+            }) => ComputePass {
+                encoder,
+                last_pipeline,
+                last_buffers,
+                barriers,
+            },
             _ => unreachable!("the compute pass was opened above"),
         }
     }
@@ -397,6 +428,10 @@ pub struct MetalQueue {
     /// Device-specific batch flush thresholds.
     max_ops_per_batch: usize,
     max_mb_per_batch: usize,
+    /// How this stream's compute encoders dispatch their kernels: serial by
+    /// default, or concurrent (`CUBECL_METAL_CONCURRENT=1`) with
+    /// range-tracked buffer barriers.
+    dispatch_mode: DispatchMode,
     /// Ops submitted across [`in_flight`](Self::in_flight), used for pipelined back-pressure.
     submitted_ops: usize,
     /// Max submitted ops across in-flight buffers before back-pressure waits on the oldest one.
@@ -452,6 +487,7 @@ impl MetalQueue {
         };
         let info_index = bindings.buffers.len();
 
+        let mode = self.dispatch_mode;
         let batch = self.batch();
         let mut new_bytes = 0usize;
         for resource in &bindings.buffers {
@@ -464,7 +500,32 @@ impl MetalQueue {
                 new_bytes = new_bytes.saturating_add(resource.size());
             }
         }
-        let (encoder, last_pipeline, last_buffers) = batch.compute_with_state();
+        let ComputePass {
+            encoder,
+            last_pipeline,
+            last_buffers,
+            barriers,
+        } = batch.compute_with_state(mode);
+        // On a concurrent encoder dispatches may overlap, so a dispatch that
+        // conflicts with anything encoded since the last barrier needs a
+        // buffer barrier before it. A serial encoder orders its own
+        // dispatches, so its tracker is never consulted.
+        let needs_barrier = if mode.is_concurrent() {
+            let mut access = DispatchAccess::new();
+            for (index, resource) in bindings.buffers.iter().enumerate() {
+                let usage = match kernel.io.as_ref().and_then(|io| io.get(index).copied()) {
+                    Some(io) => BufferUse::from_flags(io.is_readable(), io.is_writable()),
+                    // A kernel compiled before buffer IO was persisted may
+                    // touch any binding: treat every slice as read and written.
+                    None => BufferUse::ReadWrite,
+                };
+                let buffer = core::ptr::from_ref(resource.buffer()) as usize;
+                access.add_slice(buffer, resource.offset(), resource.size(), usage);
+            }
+            barriers.before_dispatch(&access) == BarrierDecision::BufferBarrier
+        } else {
+            false
+        };
         let same_pipeline = last_pipeline
             .as_ref()
             .is_some_and(|prev| Retained::as_ptr(prev) == Retained::as_ptr(&kernel.pipeline));
@@ -520,6 +581,9 @@ impl MetalQueue {
                 }
             }
             None => {}
+        }
+        if needs_barrier {
+            encoder.memoryBarrierWithScope(MTLBarrierScope::Buffers);
         }
         encoder.dispatchThreadgroups_threadsPerThreadgroup(
             MTLSize {
@@ -1202,6 +1266,7 @@ impl EventStreamSyncer for MetalEventStreamSyncer {
                 event_counter: 0,
                 max_ops_per_batch,
                 max_mb_per_batch,
+                dispatch_mode: DispatchMode::from_env(),
                 submitted_ops: 0,
                 max_submitted_ops,
                 max_in_flight,

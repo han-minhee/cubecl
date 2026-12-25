@@ -1,26 +1,34 @@
-// Metal only exists on Apple platforms; elsewhere the crate compiles to
-// nothing so workspace-wide builds and clippy work on any host. The Metal
-// bindings it needs are target-gated in Cargo.toml to match.
-#![cfg(target_vendor = "apple")]
+// Metal itself only exists on Apple platforms: the runtime modules and the
+// Metal bindings they need are target-gated so workspace-wide builds and
+// clippy work on any host. The platform-independent dispatch-barrier tracker
+// compiles and is unit-tested everywhere.
+pub mod dispatch_barriers;
 
+#[cfg(target_vendor = "apple")]
 pub mod compute;
+#[cfg(target_vendor = "apple")]
 pub mod device;
+#[cfg(target_vendor = "apple")]
 pub mod memory;
+#[cfg(target_vendor = "apple")]
 pub mod runtime;
 
+#[cfg(target_vendor = "apple")]
 pub use device::{MetalDevice, register_device};
+#[cfg(target_vendor = "apple")]
 pub use runtime::MetalRuntime;
 
+#[cfg(target_vendor = "apple")]
 pub(crate) type MetalCompiler = cubecl_cpp::shared::CppCompiler<cubecl_cpp::target::Metal>;
 
-#[cfg(test)]
+#[cfg(all(test, target_vendor = "apple"))]
 mod tests_bf16_cast;
-#[cfg(test)]
+#[cfg(all(test, target_vendor = "apple"))]
 mod tests_expm1;
-#[cfg(test)]
+#[cfg(all(test, target_vendor = "apple"))]
 mod tests_multistream;
 
-#[cfg(test)]
+#[cfg(all(test, target_vendor = "apple"))]
 mod tests {
     pub type TestRuntime = crate::MetalRuntime;
 
