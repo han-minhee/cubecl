@@ -309,6 +309,11 @@ where
 
         func_passes.add_pass(SROAPass);
         func_passes.add_pass(SCCPPass);
+        // Promoting locals and destructuring aggregates exposes products and exact chains that the
+        // first instance ran before. Keep it ahead of the CSE for the same reason as there: two
+        // adds reading the same product each fuse into their own FMA, while a shared product would
+        // have two uses and fuse with neither.
+        func_passes.add_pass(InstCombinePass::default());
         // Ahead of the CSE, which merges the casts and widths each lane's load brings.
         func_passes.add_pass(ScalarExtractPass::default());
         func_passes.add_pass(SimpleCSEPass::with_memory());
@@ -622,4 +627,91 @@ mod shared_memory_tests {
     fn a_free_releases_only_past_a_barrier() {
         assert_eq!(shared_bytes(Freed::Unsynced), 2048);
     }
+}
+
+#[cfg(all(test, any(feature = "cuda", feature = "hip", feature = "metal")))]
+mod contraction_after_mem2reg_tests {
+    use std::sync::Arc;
+
+    use cubecl_core::{
+        self as cubecl, Compiler, CubeKernel,
+        ir::{
+            AddressType,
+            settings::{Dim3, ExecutionMode, KernelSettings},
+        },
+        prelude::*,
+        runtime_tests::offline::offline_device_properties,
+    };
+    use pliron::irbuild::match_rewrite::MatchRewrite;
+
+    use crate::{
+        shared::{CompilationOptions, CppCompiler, builtin::LowerBuiltins},
+        target::CppTarget,
+    };
+
+    /// A product held in a mutable local, so it only becomes the add's operand once `Mem2Reg`
+    /// promotes the local away.
+    #[cube(launch)]
+    fn product_through_local(a: &[f32], b: &[f32], out: &mut [f32]) {
+        let i = ABSOLUTE_POS as usize;
+        if i < 64usize {
+            let mut value = a[i] * b[i];
+            value = value + 0.5f32;
+            out[i] = value;
+        }
+    }
+
+    fn source<T: CppTarget>(contraction: bool) -> String
+    where
+        LowerBuiltins<T>: MatchRewrite,
+    {
+        let mut settings = KernelSettings::new(
+            Dim3::new_1d(64),
+            ExecutionMode::Unchecked,
+            AddressType::U32,
+        );
+        if !contraction {
+            settings = settings.no_contraction();
+        }
+        let kernel = product_through_local::ProductThroughLocal::new(
+            settings,
+            Arc::new(offline_device_properties(32)),
+            Arc::new(TargetProperties::default()),
+            BufferCompilationArg { inplace: None },
+            BufferCompilationArg { inplace: None },
+            BufferCompilationArg { inplace: None },
+        );
+        CppCompiler::<T>::default()
+            .compile(kernel.define(), &CompilationOptions::default())
+            .expect("the kernel compiles")
+            .source
+    }
+
+    macro_rules! fma_after_mem2reg {
+        ($target:ty, $name:ident) => {
+            #[test]
+            fn $name() {
+                let allowed = source::<$target>(true);
+                assert!(
+                    allowed.contains("fma("),
+                    "expected the product promoted by mem2reg to fuse:\n{allowed}"
+                );
+                let off = source::<$target>(false);
+                assert!(
+                    !off.contains("fma("),
+                    "contraction off must keep the product and add apart:\n{off}"
+                );
+            }
+        };
+    }
+
+    #[cfg(feature = "cuda")]
+    fma_after_mem2reg!(crate::target::Cuda, cuda_fuses_product_promoted_by_mem2reg);
+    #[cfg(feature = "hip")]
+    fma_after_mem2reg!(crate::target::Hip, hip_fuses_product_promoted_by_mem2reg);
+    #[cfg(feature = "metal")]
+    fma_after_mem2reg!(
+        crate::target::Metal,
+        metal_fuses_product_promoted_by_mem2reg
+    );
 }

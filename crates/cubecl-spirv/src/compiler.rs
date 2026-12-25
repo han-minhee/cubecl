@@ -267,6 +267,10 @@ impl SpirvCompiler {
 
         let mut func_passes = OpPass::<FuncOp, Passes>::default();
         func_passes.add_pass(SCCPPass);
+        // Mem2Reg, SROA and PRE recover products written through locals and rematerialize values
+        // after the first instance ran; fuse what they exposed, as `cubecl-cpp` does after its
+        // second SCCP.
+        func_passes.add_pass(InstCombinePass::default());
         func_passes.add_pass(SimplifyOpsPass::default());
         func_passes.add_pass(DCEPass);
         func_passes.add_pass(CanonicalizePass::default());
@@ -681,5 +685,100 @@ fn declare_strict_f64_default(module: &mut Module) {
     }
     if let Some(header) = module.header.as_mut() {
         header.bound = bound;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use cubecl_core::{
+        self as cubecl,
+        ir::{
+            ElemType, FloatKind, UIntKind,
+            features::TypeUsage,
+            settings::{ExecutionMode, KernelSettings},
+        },
+        prelude::*,
+        runtime_tests::offline::offline_device_properties,
+    };
+    use cubecl_runtime::kernel::CubeKernel;
+    use rspirv::{
+        binary::Disassemble,
+        dr::{Module, Operand},
+        spirv::{GLOp, Op as SpirvOp},
+    };
+
+    use super::*;
+
+    /// A product held in a mutable local, so it only becomes the add's operand once `Mem2Reg`
+    /// promotes the local away.
+    #[cube(launch)]
+    fn product_through_local(a: &[f32], b: &[f32], out: &mut [f32]) {
+        let i = ABSOLUTE_POS as usize;
+        if i < 64usize {
+            let mut value = a[i] * b[i];
+            value = value + 0.5f32;
+            out[i] = value;
+        }
+    }
+
+    fn compile_product(contraction: bool) -> Module {
+        let mut properties = offline_device_properties(32);
+        properties.register_address_type(AddressType::U32);
+        for ty in [
+            ElemType::Index,
+            ElemType::UInt(UIntKind::U32),
+            ElemType::Float(FloatKind::F32),
+            ElemType::Bool,
+        ] {
+            properties.register_type_usage(ty, TypeUsage::all());
+        }
+        let mut settings = KernelSettings::new(
+            *CubeDim::new_1d(64),
+            ExecutionMode::Unchecked,
+            AddressType::U32,
+        );
+        if !contraction {
+            settings = settings.no_contraction();
+        }
+        let kernel = product_through_local::ProductThroughLocal::new(
+            settings,
+            Arc::new(properties),
+            Arc::new(TargetProperties::default()),
+            BufferCompilationArg { inplace: None },
+            BufferCompilationArg { inplace: None },
+            BufferCompilationArg { inplace: None },
+        );
+        let options = WgpuCompilationOptions {
+            supports_vulkan_compiler: true,
+            vulkan: cubecl_core::VulkanCompilationOptions {
+                max_spirv_version: (1, 6),
+                max_vector_size: 4,
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let compiled = SpirvCompiler.compile(kernel.define(), &options).unwrap();
+        Arc::unwrap_or_clone(compiled.module.unwrap())
+    }
+
+    fn fma_count(module: &Module) -> usize {
+        module
+            .all_inst_iter()
+            .filter(|inst| {
+                inst.class.opcode == SpirvOp::ExtInst
+                    && inst.operands.get(1)
+                        == Some(&Operand::LiteralExtInstInteger(GLOp::Fma as u32))
+            })
+            .count()
+    }
+
+    #[test]
+    fn a_product_promoted_by_mem2reg_fuses_into_fma() {
+        let allowed = compile_product(true);
+        assert_eq!(fma_count(&allowed), 1, "{}", allowed.disassemble());
+        let off = compile_product(false);
+        assert_eq!(fma_count(&off), 0, "{}", off.disassemble());
     }
 }
