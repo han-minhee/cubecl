@@ -10,7 +10,11 @@
 use crate::compute::driver::{Metal, MetalBindings};
 use crate::compute::pipelines::MetalCompiledKernel;
 use crate::compute::stream::{MetalEvent, MetalStream};
+use crate::dispatch_barriers::{
+    BufferUse, DispatchAccess, graph_full_barriers_from_env, plan_barriers,
+};
 use cubecl_server::command::GraphDriver;
+use cubecl_server::kernel::BufferIOAttr;
 use cubecl_server::server::ServerError;
 use objc2::rc::Retained;
 use objc2::runtime::ProtocolObject;
@@ -23,6 +27,7 @@ use objc2_metal::{
 use std::cell::Cell;
 use std::collections::HashSet;
 use std::ptr::NonNull;
+use std::sync::Arc;
 
 /// Where each recorded dispatch's metadata starts in the graph's metadata
 /// buffer. Metal binds a buffer at an offset aligned this far whatever the
@@ -39,6 +44,9 @@ pub struct RecordedDispatch {
     threadgroups: MTLSize,
     threads_per_threadgroup: MTLSize,
     bindings: MetalBindings,
+    /// Per-binding read/write mode from the compiled kernel, used to place
+    /// indirect-command barriers only where accesses conflict.
+    io: Option<Arc<[BufferIOAttr]>>,
 }
 
 impl RecordedDispatch {
@@ -57,7 +65,24 @@ impl RecordedDispatch {
             },
             threads_per_threadgroup: kernel.threads_per_threadgroup(),
             bindings,
+            io: kernel.io.clone(),
         }
+    }
+
+    /// The byte ranges this dispatch reads and writes, for barrier planning.
+    fn access(&self) -> DispatchAccess {
+        let mut access = DispatchAccess::new();
+        for (index, resource) in self.bindings.buffers.iter().enumerate() {
+            let usage = match self.io.as_ref().and_then(|io| io.get(index).copied()) {
+                Some(io) => BufferUse::from_flags(io.is_readable(), io.is_writable()),
+                // A kernel compiled before buffer IO was persisted may touch
+                // any binding: treat every slice as read and written.
+                None => BufferUse::ReadWrite,
+            };
+            let buffer = core::ptr::from_ref(resource.buffer()) as usize;
+            access.add_slice(buffer, resource.offset(), resource.size(), usage);
+        }
+        access
     }
 
     /// The buffer slots the dispatch binds: its buffers, then its metadata.
@@ -172,9 +197,13 @@ impl Commands {
     /// Encode `recording`, which holds at least one dispatch, into an
     /// indirect command buffer on `device`.
     ///
-    /// Each command sets its own pipeline and buffers, and waits on the one
-    /// before it: a kernel reads what the previous one wrote, as the stream
-    /// it was recorded on would have had it.
+    /// Each command sets its own pipeline and buffers. A command waits on the
+    /// commands before it (`setBarrier`) only when its buffer accesses
+    /// conflict with what was encoded since the previous barrier, so
+    /// independent dispatches in the captured graph can overlap; unknown
+    /// accesses fall back to full barriers. Setting
+    /// `CUBECL_METAL_GRAPH_FULL_BARRIERS=1` restores a barrier on every
+    /// command for bisection.
     ///
     /// # Errors
     ///
@@ -224,6 +253,21 @@ impl Commands {
         let encoded = new_commands(MTLResourceOptions::StorageModeShared)?;
         let replayed = new_commands(MTLResourceOptions::StorageModePrivate)?;
 
+        let barrier_plan = (!graph_full_barriers_from_env()).then(|| {
+            let accesses = recording
+                .iter()
+                .map(RecordedDispatch::access)
+                .collect::<Vec<_>>();
+            plan_barriers(accesses.iter())
+        });
+        if let Some(plan) = &barrier_plan {
+            log::debug!(
+                "metal graph: range-tracked barriers on {} of {} indirect commands",
+                plan.iter().filter(|&&barrier| barrier).count(),
+                plan.len()
+            );
+        }
+
         let mut bytes = 0;
         let mut resident = Vec::new();
         let mut seen_primers = HashSet::new();
@@ -270,7 +314,9 @@ impl Commands {
                 dispatch.threadgroups,
                 dispatch.threads_per_threadgroup,
             );
-            command.setBarrier();
+            if barrier_plan.as_ref().is_none_or(|plan| plan[index]) {
+                command.setBarrier();
+            }
             if seen_primers.insert(dispatch.primer_key()) {
                 primers.push(PrimingDispatch::from_dispatch(dispatch, info_binding));
             }

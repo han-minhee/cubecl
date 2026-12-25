@@ -24,6 +24,12 @@ pub const CONCURRENT_ENV: &str = "CUBECL_METAL_CONCURRENT";
 /// [`CONCURRENT_ENV`] when both are set. Used for A/B runs and bisection.
 pub const SERIAL_ENV: &str = "CUBECL_METAL_SERIAL";
 
+/// Environment variable that restores a full barrier on every indirect
+/// command of a captured graph instead of range-tracked barriers. Truthy
+/// values (`1`, `true`, `yes`, `on`) select the conservative behavior; used
+/// to bisect graph replay parity and performance.
+pub const GRAPH_FULL_BARRIERS_ENV: &str = "CUBECL_METAL_GRAPH_FULL_BARRIERS";
+
 /// How a Metal compute command encoder dispatches the kernels encoded into it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DispatchMode {
@@ -64,6 +70,17 @@ impl DispatchMode {
     pub fn is_concurrent(self) -> bool {
         self == Self::Concurrent
     }
+}
+
+/// Whether a graph replay keeps a full barrier on every indirect command.
+/// `env` is the raw [`GRAPH_FULL_BARRIERS_ENV`] value, if set.
+pub fn graph_full_barriers(env: Option<&str>) -> bool {
+    parse_flag(env)
+}
+
+/// [`graph_full_barriers`] resolved from this process's environment.
+pub fn graph_full_barriers_from_env() -> bool {
+    graph_full_barriers(std::env::var(GRAPH_FULL_BARRIERS_ENV).ok().as_deref())
 }
 
 /// Whether an environment value is an affirmative flag.
@@ -426,6 +443,23 @@ impl EncoderBarriers {
             BarrierDecision::None
         }
     }
+}
+
+/// Plan the barrier flags for a sequence of dispatches encoded into one
+/// concurrent indirect command buffer.
+///
+/// `true` at index `i` means command `i` must wait for the commands before it
+/// (`MTLIndirectComputeCommand::setBarrier`); `false` lets it overlap the
+/// previous epoch. The first dispatch never needs a barrier inside the
+/// buffer, and unknown accesses use the same full-barrier bracketing as
+/// [`BarrierTracker`]. The caller executes the buffer from a serial compute
+/// encoder, which adds a barrier before the range.
+pub fn plan_barriers<'a>(accesses: impl IntoIterator<Item = &'a DispatchAccess>) -> Vec<bool> {
+    let mut tracker = BarrierTracker::new();
+    accesses
+        .into_iter()
+        .map(|access| tracker.before_dispatch(access) == BarrierDecision::BufferBarrier)
+        .collect()
 }
 
 #[cfg(test)]
@@ -883,5 +917,61 @@ mod tests {
         );
         assert!(!DispatchMode::Serial.is_concurrent());
         assert!(DispatchMode::Concurrent.is_concurrent());
+    }
+    #[test]
+    fn graph_full_barriers_reads_truthy_values() {
+        for truthy in ["1", "true", "TRUE", " yes ", "on"] {
+            assert!(graph_full_barriers(Some(truthy)));
+        }
+        for falsy in [
+            None,
+            Some(""),
+            Some("0"),
+            Some("false"),
+            Some("off"),
+            Some("no"),
+            Some("full"),
+        ] {
+            assert!(!graph_full_barriers(falsy));
+        }
+    }
+
+    #[test]
+    fn plan_barriers_coalesces_independent_dispatches_and_tracks_hazards() {
+        let independent: Vec<DispatchAccess> = (0..4)
+            .map(|i| access(&[], &[range(10 + i, 0, 8)]))
+            .collect();
+        assert_eq!(
+            plan_barriers(independent.iter()),
+            vec![false, false, false, false]
+        );
+
+        // Write -> read the same range, then a disjoint write -> write: only
+        // the conflicting commands wait.
+        let accesses = vec![
+            access(&[], &[range(1, 0, 64)]),
+            access(&[range(1, 32, 64)], &[]),
+            access(&[], &[range(2, 0, 64)]),
+            access(&[], &[range(2, 32, 64)]),
+        ];
+        assert_eq!(
+            plan_barriers(accesses.iter()),
+            vec![false, true, false, true]
+        );
+
+        // Read -> read is independent; unknown access brackets the next
+        // dispatch that touches a buffer.
+        let mut unknown = DispatchAccess::new();
+        unknown.mark_unknown();
+        let accesses = vec![
+            access(&[range(1, 0, 64)], &[]),
+            access(&[range(1, 0, 64)], &[]),
+            unknown,
+            access(&[], &[range(9, 0, 4)]),
+        ];
+        assert_eq!(
+            plan_barriers(accesses.iter()),
+            vec![false, false, true, true]
+        );
     }
 }
