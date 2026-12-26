@@ -665,11 +665,8 @@ mod contraction_after_mem2reg_tests {
     where
         LowerBuiltins<T>: MatchRewrite,
     {
-        let mut settings = KernelSettings::new(
-            Dim3::new_1d(64),
-            ExecutionMode::Unchecked,
-            AddressType::U32,
-        );
+        let mut settings =
+            KernelSettings::new(Dim3::new_1d(64), ExecutionMode::Unchecked, AddressType::U32);
         if !contraction {
             settings = settings.no_contraction();
         }
