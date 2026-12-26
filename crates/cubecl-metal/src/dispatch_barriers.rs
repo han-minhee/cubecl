@@ -33,6 +33,12 @@ pub const SERIAL_ENV: &str = "CUBECL_METAL_SERIAL";
 /// to bisect graph replay parity and performance.
 pub const GRAPH_FULL_BARRIERS_ENV: &str = "CUBECL_METAL_GRAPH_FULL_BARRIERS";
 
+/// Environment variable that opts a graph replay into declaring read-only
+/// resources with `MTLResourceUsage::Read` and only buffers the graph writes
+/// with `Read | Write`, instead of declaring every resident buffer `Read |
+/// Write`. Truthy values (`1`, `true`, `yes`, `on`) enable the split.
+pub const GRAPH_SPLIT_USAGE_ENV: &str = "CUBECL_METAL_GRAPH_SPLIT_USAGE";
+
 /// How a Metal compute command encoder dispatches the kernels encoded into it.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum DispatchMode {
@@ -100,6 +106,17 @@ pub fn graph_full_barriers(env: Option<&str>) -> bool {
 /// [`graph_full_barriers`] resolved from this process's environment.
 pub fn graph_full_barriers_from_env() -> bool {
     graph_full_barriers(std::env::var(GRAPH_FULL_BARRIERS_ENV).ok().as_deref())
+}
+
+/// Whether a graph replay splits resource declarations by usage.
+/// `env` is the raw [`GRAPH_SPLIT_USAGE_ENV`] value, if set.
+pub fn graph_split_usage(env: Option<&str>) -> bool {
+    parse_flag(env)
+}
+
+/// [`graph_split_usage`] resolved from this process's environment.
+pub fn graph_split_usage_from_env() -> bool {
+    graph_split_usage(std::env::var(GRAPH_SPLIT_USAGE_ENV).ok().as_deref())
 }
 
 /// Whether an environment value is an affirmative flag.
@@ -485,6 +502,63 @@ pub fn plan_barriers<'a>(accesses: impl IntoIterator<Item = &'a DispatchAccess>)
     accesses
         .into_iter()
         .map(|access| tracker.before_dispatch(access) == BarrierDecision::BufferBarrier)
+        .collect()
+}
+
+/// How a captured graph as a whole accesses a resident buffer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum GraphBufferUse {
+    /// Every dispatch only reads the buffer (or never touches it).
+    ReadOnly,
+    /// At least one dispatch writes the buffer.
+    Written,
+}
+
+/// Aggregate the access each buffer receives across a graph's dispatches.
+///
+/// Any [`BufferUse::Write`] or [`BufferUse::ReadWrite`] marks the buffer
+/// [`GraphBufferUse::Written`]; dead, read-only and read uses keep it
+/// [`GraphBufferUse::ReadOnly`]. Buffers absent from the result (such as the
+/// graph's metadata buffer) should be treated as read-only by callers.
+pub fn aggregate_graph_buffer_usage(
+    accesses: impl IntoIterator<Item = (BufferId, BufferUse)>,
+) -> BTreeMap<BufferId, GraphBufferUse> {
+    let mut usage = BTreeMap::new();
+    for (buffer, access) in accesses {
+        let entry = usage.entry(buffer).or_insert(GraphBufferUse::ReadOnly);
+        if access.writes() {
+            *entry = GraphBufferUse::Written;
+        }
+    }
+    usage
+}
+
+/// For a sequence of priming dispatches, return the slot indices whose
+/// `(buffer, offset)` binding differs from the encoder's current binding at
+/// that slot and therefore must be re-issued with `setBuffer`.
+///
+/// `primers` lists each priming dispatch's per-slot `(buffer id, byte offset)`
+/// bindings. The encoder retains bindings across pipeline changes, so a
+/// repeated binding at the same slot can be skipped; slots a primer does not
+/// list keep their previous state.
+pub fn primer_binding_plan(primers: &[Vec<(BufferId, usize)>]) -> Vec<Vec<usize>> {
+    let mut bound: Vec<Option<(BufferId, usize)>> = Vec::new();
+    primers
+        .iter()
+        .map(|slots| {
+            let mut changes = Vec::new();
+            for (slot, &binding) in slots.iter().enumerate() {
+                if bound.get(slot) == Some(&Some(binding)) {
+                    continue;
+                }
+                if slot >= bound.len() {
+                    bound.resize(slot + 1, None);
+                }
+                bound[slot] = Some(binding);
+                changes.push(slot);
+            }
+            changes
+        })
         .collect()
 }
 
@@ -1109,6 +1183,7 @@ mod tests {
     fn graph_full_barriers_reads_truthy_values() {
         for truthy in ["1", "true", "TRUE", " yes ", "on"] {
             assert!(graph_full_barriers(Some(truthy)));
+            assert!(graph_split_usage(Some(truthy)));
         }
         for falsy in [
             None,
@@ -1120,7 +1195,55 @@ mod tests {
             Some("full"),
         ] {
             assert!(!graph_full_barriers(falsy));
+            assert!(!graph_split_usage(falsy));
         }
+    }
+
+    #[test]
+    fn graph_buffer_usage_aggregation_is_conservative() {
+        let usage = aggregate_graph_buffer_usage([
+            (1, BufferUse::Read),
+            (1, BufferUse::Read),
+            (2, BufferUse::Write),
+            (3, BufferUse::ReadWrite),
+            (4, BufferUse::Dead),
+            (5, BufferUse::Dead),
+            (5, BufferUse::Read),
+            (2, BufferUse::Read),
+        ]);
+        assert_eq!(usage.get(&1), Some(&GraphBufferUse::ReadOnly));
+        assert_eq!(usage.get(&2), Some(&GraphBufferUse::Written));
+        assert_eq!(usage.get(&3), Some(&GraphBufferUse::Written));
+        assert_eq!(usage.get(&4), Some(&GraphBufferUse::ReadOnly));
+        assert_eq!(usage.get(&5), Some(&GraphBufferUse::ReadOnly));
+        assert_eq!(usage.get(&6), None);
+    }
+
+    #[test]
+    fn primer_binding_plan_skips_unchanged_slot_bindings() {
+        let primers = vec![
+            vec![(1, 0), (2, 128)],
+            vec![(1, 0), (2, 128)],
+            vec![(1, 0), (3, 0), (4, 64)],
+            vec![(1, 0), (3, 0)],
+            vec![(1, 0), (3, 0), (4, 0)],
+            vec![(1, 64), (3, 0), (4, 0)],
+            vec![],
+        ];
+        let plan = primer_binding_plan(&primers);
+        assert_eq!(
+            plan,
+            vec![
+                vec![0, 1],
+                vec![],
+                vec![1, 2],
+                vec![],
+                vec![2],
+                vec![0],
+                vec![],
+            ]
+        );
+        assert_eq!(primer_binding_plan(&[]), Vec::<Vec<usize>>::new());
     }
 
     #[test]

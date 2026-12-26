@@ -11,7 +11,8 @@ use crate::compute::driver::{Metal, MetalBindings};
 use crate::compute::pipelines::MetalCompiledKernel;
 use crate::compute::stream::{MetalEvent, MetalStream};
 use crate::dispatch_barriers::{
-    BufferUse, DispatchAccess, graph_full_barriers_from_env, plan_barriers,
+    BufferUse, DispatchAccess, GraphBufferUse, aggregate_graph_buffer_usage,
+    graph_full_barriers_from_env, graph_split_usage_from_env, plan_barriers, primer_binding_plan,
 };
 use cubecl_server::command::GraphDriver;
 use cubecl_server::kernel::BufferIOAttr;
@@ -155,6 +156,19 @@ impl PrimingDispatch {
 /// no dispatch, whose replay does nothing.
 pub struct Executable(Option<Commands>);
 
+/// How a replay declares the graph's resident buffers to its compute encoder.
+enum DeclaredResources {
+    /// Every buffer declared `Read | Write` (one `useResources` call), with
+    /// the replayed command buffer declared separately as `Read`.
+    All(Vec<NonNull<ProtocolObject<dyn MTLResource>>>),
+    /// Read-only buffers plus the replayed command buffer declared `Read`,
+    /// and buffers the graph writes declared `Read | Write`.
+    Split {
+        read_only: Vec<NonNull<ProtocolObject<dyn MTLResource>>>,
+        read_write: Vec<NonNull<ProtocolObject<dyn MTLResource>>>,
+    },
+}
+
 /// A graph's commands, in the indirect command buffer they were encoded into
 /// and in the one a replay runs, with what running them needs.
 ///
@@ -183,11 +197,14 @@ struct Commands {
     /// The same buffers, as the list a replay declares resident: an encoder
     /// that executes an indirect command buffer sees none of the buffers in
     /// it. Built once; `_resident` keeps every pointer valid.
-    declared: Vec<NonNull<ProtocolObject<dyn MTLResource>>>,
+    declared: DeclaredResources,
     /// One zero-grid priming dispatch per unique
     /// `(pipeline, threads_per_threadgroup)` in the graph (arrival usage);
     /// also keeps every pipeline alive for as long as the commands can run.
     primers: Vec<PrimingDispatch>,
+    /// For each primer, the buffer slots whose binding changed from the
+    /// encoder's previous state and must be set before its zero-grid dispatch.
+    primer_bind_slots: Vec<Vec<usize>>,
     /// Shared buffer holding [`ZERO_GRID_ARGUMENTS`] for zero-grid indirect
     /// priming dispatches.
     zero_grid: Retained<ProtocolObject<dyn MTLBuffer>>,
@@ -252,6 +269,21 @@ impl Commands {
         };
         let encoded = new_commands(MTLResourceOptions::StorageModeShared)?;
         let replayed = new_commands(MTLResourceOptions::StorageModePrivate)?;
+        let split_usage = graph_split_usage_from_env();
+        let buffer_usage = aggregate_graph_buffer_usage(recording.iter().flat_map(|dispatch| {
+            dispatch
+                .bindings
+                .buffers
+                .iter()
+                .enumerate()
+                .map(move |(index, resource)| {
+                    let usage = match dispatch.io.as_ref().and_then(|io| io.get(index).copied()) {
+                        Some(io) => BufferUse::from_flags(io.is_readable(), io.is_writable()),
+                        None => BufferUse::ReadWrite,
+                    };
+                    (core::ptr::from_ref(resource.buffer()) as usize, usage)
+                })
+        }));
 
         let barrier_plan = (!graph_full_barriers_from_env()).then(|| {
             let accesses = recording
@@ -325,10 +357,63 @@ impl Commands {
         resident.extend(info);
         resident.sort_unstable_by_key(Retained::as_ptr);
         resident.dedup_by_key(|buffer| Retained::as_ptr(buffer));
-        let declared = resident
+        let mut declared_all = Vec::with_capacity(resident.len());
+        let mut declared_read_only = Vec::with_capacity(resident.len());
+        let mut declared_read_write = Vec::new();
+        for buffer in &resident {
+            let resource = NonNull::from(ProtocolObject::<dyn MTLResource>::from_ref(&**buffer));
+            declared_all.push(resource);
+            let id = Retained::as_ptr(buffer) as usize;
+            match buffer_usage
+                .get(&id)
+                .copied()
+                .unwrap_or(GraphBufferUse::ReadOnly)
+            {
+                GraphBufferUse::ReadOnly => declared_read_only.push(resource),
+                GraphBufferUse::Written => declared_read_write.push(resource),
+            }
+        }
+        let declared_read_only_len = declared_read_only.len();
+        let declared_read_write_len = declared_read_write.len();
+        let declared = if split_usage {
+            // The replayed command buffer is read by `executeCommandsInBuffer`;
+            // fold it into the read-only declaration so the split keeps two
+            // `useResources` calls at most.
+            let replayed_resource =
+                NonNull::from(ProtocolObject::<dyn MTLResource>::from_ref(&*replayed));
+            declared_read_only.push(replayed_resource);
+            DeclaredResources::Split {
+                read_only: declared_read_only,
+                read_write: declared_read_write,
+            }
+        } else {
+            DeclaredResources::All(declared_all)
+        };
+
+        let primer_slots = primers
             .iter()
-            .map(|buffer| NonNull::from(ProtocolObject::<dyn MTLResource>::from_ref(&**buffer)))
-            .collect();
+            .map(|primer| {
+                primer
+                    .buffers
+                    .iter()
+                    .map(|(buffer, offset)| (Retained::as_ptr(buffer) as usize, *offset))
+                    .collect::<Vec<_>>()
+            })
+            .collect::<Vec<_>>();
+        let primer_bind_slots = primer_binding_plan(&primer_slots);
+        let total_primer_binds: usize = primer_slots.iter().map(Vec::len).sum();
+        let planned_primer_binds: usize = primer_bind_slots.iter().map(Vec::len).sum();
+        log::debug!(
+            "metal graph: {} dispatches, {} primers ({}/{} binds after dedup), {} declared resources ({} read-only, {} written), split usage {}",
+            dispatches,
+            primers.len(),
+            planned_primer_binds,
+            total_primer_binds,
+            resident.len(),
+            declared_read_only_len,
+            declared_read_write_len,
+            split_usage
+        );
         Ok(Self {
             encoded,
             replayed,
@@ -338,6 +423,7 @@ impl Commands {
             _resident: resident,
             declared,
             primers,
+            primer_bind_slots,
             zero_grid,
         })
     }
@@ -356,9 +442,10 @@ impl Commands {
     /// [`ZERO_GRID_ARGUMENTS`] runs zero threadgroups while still passing Metal
     /// API validation.
     fn prime(&self, encoder: &ProtocolObject<dyn MTLComputeCommandEncoder>) {
-        for primer in &self.primers {
+        for (primer, slots) in self.primers.iter().zip(&self.primer_bind_slots) {
             encoder.setComputePipelineState(&primer.pipeline);
-            for (slot, (buffer, offset)) in primer.buffers.iter().enumerate() {
+            for &slot in slots {
+                let (buffer, offset) = &primer.buffers[slot];
                 // SAFETY: `buffer` is retained by `primer` and `offset` is the
                 // same valid slice offset encoded into the indirect command
                 // buffer.
@@ -367,8 +454,8 @@ impl Commands {
                 }
             }
             // SAFETY: `zero_grid` holds `ZERO_GRID_ARGUMENTS` (`[0, 0, 0]`),
-            // and every buffer slot required by `primer.pipeline` is bound
-            // above.
+            // and every buffer slot required by `primer.pipeline` is bound by
+            // this primer or an earlier one (bindings persist on the encoder).
             unsafe {
                 encoder.dispatchThreadgroupsWithIndirectBuffer_indirectBufferOffset_threadsPerThreadgroup(
                     &self.zero_grid,
@@ -489,20 +576,52 @@ impl GraphDriver for Metal {
         };
         let encoder = batch.compute();
         commands.prime(encoder);
-        // SAFETY: every pointer is a buffer the commands retain, and the count
-        // is the list's length.
-        unsafe {
-            encoder.useResources_count_usage(
-                NonNull::from(commands.declared.as_slice()).cast(),
-                commands.declared.len(),
-                MTLResourceUsage::Read | MTLResourceUsage::Write,
-            );
+        match &commands.declared {
+            DeclaredResources::All(declared) => {
+                // SAFETY: every pointer is a buffer the commands retain, and
+                // the count is the list's length.
+                unsafe {
+                    encoder.useResources_count_usage(
+                        NonNull::from(declared.as_slice()).cast(),
+                        declared.len(),
+                        MTLResourceUsage::Read | MTLResourceUsage::Write,
+                    );
+                }
+                // Declared read so the commands run after the copy that
+                // rewrote them.
+                encoder.useResource_usage(
+                    ProtocolObject::from_ref(&*commands.replayed),
+                    MTLResourceUsage::Read,
+                );
+            }
+            DeclaredResources::Split {
+                read_only,
+                read_write,
+            } => {
+                if !read_write.is_empty() {
+                    // SAFETY: every pointer is a buffer the commands retain,
+                    // and the count is the list's length.
+                    unsafe {
+                        encoder.useResources_count_usage(
+                            NonNull::from(read_write.as_slice()).cast(),
+                            read_write.len(),
+                            MTLResourceUsage::Read | MTLResourceUsage::Write,
+                        );
+                    }
+                }
+                // Read-only buffers and the replayed command buffer (declared
+                // read so the commands run after the copy that rewrote them).
+                // SAFETY: every pointer is a buffer or command buffer the
+                // commands retain, and the count is the list's length.
+                unsafe {
+                    encoder.useResources_count_usage(
+                        NonNull::from(read_only.as_slice()).cast(),
+                        read_only.len(),
+                        MTLResourceUsage::Read,
+                    );
+                }
+            }
         }
-        // Declared read so the commands run after the copy that rewrote them.
-        encoder.useResource_usage(
-            ProtocolObject::from_ref(&*commands.replayed),
-            MTLResourceUsage::Read,
-        );
         // SAFETY: the commands bind only buffers declared resident above.
         unsafe { encoder.executeCommandsInBuffer_withRange(&commands.replayed, range) };
         // Committed now, as a graph launch is, so the event says when this
