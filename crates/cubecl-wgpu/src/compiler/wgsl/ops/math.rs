@@ -203,7 +203,11 @@ wgsl_op_with_out!(FmaOp; |op, ctx| {
     let a = op.a(ctx).name(ctx);
     let b = op.b(ctx).name(ctx);
     let c = op.c(ctx).name(ctx);
-    format!("fma({a}, {b}, {c})",)
+    if ctx.aux_ty::<WgpuCompilationOptions>().supports_wgsl_fma {
+        format!("fma({a}, {b}, {c})")
+    } else {
+        format!("({a} * {b} + {c})")
+    }
 });
 
 wgsl_op_with_out!(LdexpOp; |op, ctx| {

@@ -58,6 +58,31 @@ pub async fn try_request_device(
         })
 }
 
+/// Environment override for WGSL FMA emission: `1`/`true`/`yes`/`on` forces the `fma` builtin,
+/// `0`/`false`/`no`/`off` disables it on every WGSL target; unset or invalid keeps the adapter
+/// default. Used to A/B the Adreno no-FMA path.
+pub const WGSL_FMA_ENV: &str = "CUBECL_WGSL_FMA";
+
+/// PCI vendor id of Qualcomm (Adreno).
+const QUALCOMM_VENDOR_ID: u32 = 0x5143;
+
+/// Whether the WGSL target should emit `fma` and allow multiply-add contraction.
+///
+/// Adreno on Vulkan-WGSL defaults to off: it has no hardware fused multiply-add and Naga lowers
+/// WGSL `fma` through `GLSL.std.450 Fma` (a slow path in the Adreno compiler), so separate
+/// multiply/add is preferred. Every other WGSL target, and HLSL's `fma` -> `mad` path, keeps it
+/// on. `env` is the raw [`WGSL_FMA_ENV`] value, if set.
+pub fn resolve_wgsl_fma(backend: wgpu::Backend, vendor: u32, env: Option<&str>) -> bool {
+    if let Some(value) = env {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "1" | "true" | "yes" | "on" => return true,
+            "0" | "false" | "no" | "off" => return false,
+            _ => {}
+        }
+    }
+    !(backend == wgpu::Backend::Vulkan && vendor == QUALCOMM_VENDOR_ID)
+}
+
 pub fn register_wgsl_features(
     adapter: &wgpu::Adapter,
     props: &mut cubecl_ir::DeviceProperties,
@@ -72,6 +97,12 @@ pub fn register_wgsl_features(
     // Browser validators gate the builtin behind the `packed_4x8_integer_dot_product` language
     // extension, which Naga rejects, so wasm keeps the polyfill.
     comp_options.supports_wgsl_dp4a = !cfg!(target_family = "wasm");
+    let info = adapter.get_info();
+    comp_options.supports_wgsl_fma = resolve_wgsl_fma(
+        info.backend,
+        info.vendor,
+        std::env::var(WGSL_FMA_ENV).ok().as_deref(),
+    );
 }
 
 pub fn register_types(props: &mut DeviceProperties, adapter: &wgpu::Adapter) {
@@ -132,5 +163,44 @@ pub fn register_types(props: &mut DeviceProperties, adapter: &wgpu::Adapter) {
             Type::atomic(ElemType::Float(FloatKind::F32)),
             AtomicUsage::LoadStore | AtomicUsage::Exchange | AtomicUsage::Add,
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn wgsl_fma_defaults_off_only_for_adreno_vulkan() {
+        assert!(!resolve_wgsl_fma(
+            wgpu::Backend::Vulkan,
+            QUALCOMM_VENDOR_ID,
+            None
+        ));
+        assert!(resolve_wgsl_fma(wgpu::Backend::Vulkan, 0x1002, None));
+        assert!(resolve_wgsl_fma(
+            wgpu::Backend::Dx12,
+            QUALCOMM_VENDOR_ID,
+            None
+        ));
+        assert!(resolve_wgsl_fma(wgpu::Backend::Metal, 0, None));
+    }
+
+    #[test]
+    fn wgsl_fma_env_overrides_adapter_default() {
+        let adreno = (wgpu::Backend::Vulkan, QUALCOMM_VENDOR_ID);
+        let amd = (wgpu::Backend::Vulkan, 0x1002);
+        for truthy in ["1", "true", "TRUE", " yes ", "on"] {
+            assert!(resolve_wgsl_fma(adreno.0, adreno.1, Some(truthy)));
+            assert!(resolve_wgsl_fma(amd.0, amd.1, Some(truthy)));
+        }
+        for falsy in ["0", "false", "FALSE", " no ", "off"] {
+            assert!(!resolve_wgsl_fma(adreno.0, adreno.1, Some(falsy)));
+            assert!(!resolve_wgsl_fma(amd.0, amd.1, Some(falsy)));
+        }
+        for ignored in ["", " ", "maybe", "2"] {
+            assert!(!resolve_wgsl_fma(adreno.0, adreno.1, Some(ignored)));
+            assert!(resolve_wgsl_fma(amd.0, amd.1, Some(ignored)));
+        }
     }
 }

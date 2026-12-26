@@ -1,5 +1,5 @@
 // We cannot put this struct in cubecl-wgpu crate due to circular dependencies.
-#[derive(Clone, Copy, Debug, Default)]
+#[derive(Clone, Copy, Debug)]
 pub struct WgpuCompilationOptions {
     pub supports_u64: bool,
     /// Whether the Vulkan compiler is supported or we need to fall back to WGSL
@@ -11,8 +11,30 @@ pub struct WgpuCompilationOptions {
     /// that. Browser WebGPU validators require the `packed_4x8_integer_dot_product` language
     /// extension instead, so wasm targets keep this off.
     pub supports_wgsl_dp4a: bool,
+    /// Whether the WGSL compiler may emit the `fma` builtin and contract `a * b + c` into it.
+    ///
+    /// Defaults to true. Qualcomm Adreno's Vulkan-WGSL path has no hardware fused multiply-add,
+    /// and Naga lowers WGSL `fma` through `GLSL.std.450 Fma`, which the Adreno compiler handles on
+    /// a slow software path. With this off the WGSL compiler skips multiply-add contraction and
+    /// lowers every `fma` to a separate multiply and add, which the driver can contract into its
+    /// fast unfused `mad` instruction. `CUBECL_WGSL_FMA=0|1` overrides the adapter default for
+    /// A/B runs.
+    pub supports_wgsl_fma: bool,
 
     pub vulkan: VulkanCompilationOptions,
+}
+
+impl Default for WgpuCompilationOptions {
+    fn default() -> Self {
+        Self {
+            supports_u64: false,
+            supports_vulkan_compiler: false,
+            supports_msl_compiler: false,
+            supports_wgsl_dp4a: false,
+            supports_wgsl_fma: true,
+            vulkan: VulkanCompilationOptions::default(),
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]

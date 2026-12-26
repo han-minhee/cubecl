@@ -36,7 +36,7 @@ use cubecl_ir::{
     },
     prelude::{AnalysisManager, NestedOpsPass, Op, OpPass, Pass, Passes},
     rewrite::{CanonicalizePass, LowerOpsPass, SimplifyOpsPass},
-    settings::Dim3,
+    settings::{Dim3, FloatContraction},
 };
 use cubecl_opt::passes::{
     annotate_buffer_visibility::AnnotateGlobalVisibilityPass, inst_combine::InstCombinePass,
@@ -119,12 +119,21 @@ impl WgslCompiler {
         let entry_func = value.body.state().entry_func;
         let module_op = module.get_operation();
         let mut ctx = value.body.into_context().expect("Should be unique");
-        warn_unkept_no_contraction(
-            &ctx,
-            &value.settings.kernel_name,
-            "WGSL cannot keep the driver from fusing multiply-adds: the kernel's own products \
-             are kept apart, but the driver may still contract them",
-        );
+        let kernel_no_contraction = ctx.float_contraction() == FloatContraction::Off;
+        if !compilation_options.supports_wgsl_fma {
+            // Reuse the existing no-contraction switch: InstCombine only forms FmaOp when float
+            // contraction is allowed, so forcing it off keeps `a * b + c` split for targets
+            // without a fast fused multiply-add. Explicit FmaOp calls are lowered separately.
+            ctx.set_aux_ty(FloatContraction::Off);
+        }
+        if kernel_no_contraction {
+            warn_unkept_no_contraction(
+                &ctx,
+                &value.settings.kernel_name,
+                "WGSL cannot keep the driver from fusing multiply-adds: the kernel's own products \
+                 are kept apart, but the driver may still contract them",
+            );
+        }
         ctx.set_aux_ty(value.info);
         let cube_dim = value.settings.cube_dim;
         let layout = WorkgroupLayout::new(&ctx, module_op, &cube_dim);
@@ -299,6 +308,93 @@ mod tests {
         if i < 64usize {
             out[i] = dp4a(a[i], b[i], out[i]);
         }
+    }
+
+    #[cube]
+    fn multiply_add(a: f32, b: f32, c: f32) -> f32 {
+        a * b + c
+    }
+
+    #[cube]
+    fn explicit_fma(a: f32, b: f32, c: f32) -> f32 {
+        fma(a, b, c)
+    }
+
+    /// Both an uncontracted-looking multiply-add (which InstCombine fuses by default) and an
+    /// explicit `fma()` call.
+    #[cube(launch)]
+    fn fma_probe(a: &[f32], b: &[f32], c: &[f32], out: &mut [f32], fused: &mut [f32]) {
+        let i = ABSOLUTE_POS as usize;
+        if i < 64usize {
+            out[i] = multiply_add(a[i], b[i], c[i]);
+            fused[i] = explicit_fma(a[i], b[i], c[i]);
+        }
+    }
+
+    fn compile_fma_probe(supports_wgsl_fma: bool) -> String {
+        use std::sync::Arc;
+
+        use cubecl_core::{
+            CubeKernel,
+            ir::{
+                ElemType, FloatKind, IntKind, UIntKind,
+                features::TypeUsage,
+                settings::{ExecutionMode, KernelSettings},
+            },
+            runtime_tests::offline::offline_device_properties,
+        };
+
+        let mut properties = offline_device_properties(32);
+        properties.register_address_type(AddressType::U32);
+        for ty in [
+            ElemType::Index,
+            ElemType::Int(IntKind::I32),
+            ElemType::UInt(UIntKind::U32),
+            ElemType::Float(FloatKind::F32),
+            ElemType::Bool,
+        ] {
+            properties.register_type_usage(ty, TypeUsage::all());
+        }
+        let kernel = fma_probe::FmaProbe::new(
+            KernelSettings::new(
+                *CubeDim::new_1d(64),
+                ExecutionMode::Unchecked,
+                AddressType::U32,
+            ),
+            Arc::new(properties),
+            Arc::new(TargetProperties::default()),
+            BufferCompilationArg { inplace: None },
+            BufferCompilationArg { inplace: None },
+            BufferCompilationArg { inplace: None },
+            BufferCompilationArg { inplace: None },
+            BufferCompilationArg { inplace: None },
+        );
+        let options = cubecl_core::WgpuCompilationOptions {
+            supports_wgsl_fma,
+            ..Default::default()
+        };
+        WgslCompiler
+            .compile(kernel.define(), &options)
+            .expect("the kernel compiles")
+            .to_string()
+    }
+
+    #[test]
+    fn fma_is_emitted_by_default_and_disabled_by_option() {
+        let with_fma = compile_fma_probe(true);
+        assert!(
+            with_fma.contains("fma("),
+            "expected fma when enabled:\n{with_fma}"
+        );
+        let no_fma = compile_fma_probe(false);
+        assert!(
+            !no_fma.contains("fma("),
+            "expected no fma when disabled:\n{no_fma}"
+        );
+        assert!(
+            no_fma.contains(" * ") && no_fma.contains(" + "),
+            "expected separate multiply and add:\n{no_fma}"
+        );
     }
 
     fn compile_dp4a(supports_wgsl_dp4a: bool) -> String {

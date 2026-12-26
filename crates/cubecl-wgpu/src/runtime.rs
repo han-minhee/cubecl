@@ -780,6 +780,13 @@ fn adapter_fingerprint(
     } else {
         format!("{prefix}_{vendor}_{device}")
     };
+    // WGSL with and without `fma` produces different shader source; keep their persisted
+    // artifacts apart (SpirV/MSL ignore the WGSL switch).
+    let identity = if prefix.starts_with("wgsl") && !options.supports_wgsl_fma {
+        format!("{identity}_nofma")
+    } else {
+        identity
+    };
     // Measurements at a requested Vulkan width cannot be reused at the driver's default.
     match (backend, plane_size) {
         (wgpu::Backend::Vulkan, Some(size)) => format!("{identity}_plane{size}"),
@@ -1503,6 +1510,55 @@ mod device_tests {
         assert_eq!(
             adapter_fingerprint(wgpu::Backend::Vulkan, &spirv, 0x1002, 0x1586, "AMD", None),
             "spirv_4098_5510"
+        );
+    }
+
+    #[test]
+    fn adapter_fingerprint_separates_wgsl_fma() {
+        let fma = WgpuCompilationOptions::default();
+        let no_fma = WgpuCompilationOptions {
+            supports_wgsl_fma: false,
+            ..fma
+        };
+        let with = adapter_fingerprint(
+            wgpu::Backend::Vulkan,
+            &fma,
+            0x5143,
+            0x1234,
+            "Qualcomm Adreno",
+            None,
+        );
+        let without = adapter_fingerprint(
+            wgpu::Backend::Vulkan,
+            &no_fma,
+            0x5143,
+            0x1234,
+            "Qualcomm Adreno",
+            None,
+        );
+        assert_eq!(with, "wgsl_20803_4660");
+        assert_eq!(without, "wgsl_20803_4660_nofma");
+
+        // Native compilers ignore the WGSL FMA option.
+        let spirv = WgpuCompilationOptions {
+            supports_vulkan_compiler: true,
+            ..fma
+        };
+        let spirv_no_fma = WgpuCompilationOptions {
+            supports_vulkan_compiler: true,
+            supports_wgsl_fma: false,
+            ..fma
+        };
+        assert_eq!(
+            adapter_fingerprint(wgpu::Backend::Vulkan, &spirv, 0x1002, 0x1586, "AMD", None),
+            adapter_fingerprint(
+                wgpu::Backend::Vulkan,
+                &spirv_no_fma,
+                0x1002,
+                0x1586,
+                "AMD",
+                None
+            ),
         );
     }
 
