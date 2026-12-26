@@ -501,6 +501,7 @@ impl MetalQueue {
             .saturating_mul(u64::from(count.2));
         let batch = self.batch();
         let mut new_bytes = 0usize;
+        let mut bound_bytes = 0u64;
         for resource in &bindings.buffers {
             let key = (
                 core::ptr::from_ref(resource.buffer()) as usize,
@@ -510,6 +511,7 @@ impl MetalQueue {
                 batch.counted_buffers.push(key);
                 new_bytes = new_bytes.saturating_add(resource.size());
             }
+            bound_bytes = bound_bytes.saturating_add(resource.size() as u64);
         }
         let ComputePass {
             encoder,
@@ -609,14 +611,20 @@ impl MetalQueue {
         batch.temporaries.extend(info_buffer);
 
         if let Some(adaptive) = self.adaptive.as_mut()
-            && let Some(decision) = adaptive.record(conflict, threadgroups)
+            && let Some(decision) = adaptive.record(conflict, threadgroups, bound_bytes)
         {
             log::debug!(
-                "metal: adaptive concurrent window: {} dispatches, {} conflict-free, avg {} threadgroups -> {:?}{}",
+                "metal: adaptive concurrent window: {} dispatches, {} conflict-free, avg {} threadgroups, avg {} bytes -> {:?}{}{}",
                 decision.dispatches,
                 decision.independent,
                 decision.avg_threadgroups,
+                decision.avg_bytes,
                 decision.mode,
+                if decision.large_grid {
+                    " (large-grid)"
+                } else {
+                    ""
+                },
                 if decision.changed { " (changed)" } else { "" }
             );
         }

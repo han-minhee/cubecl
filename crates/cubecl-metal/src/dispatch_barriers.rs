@@ -491,6 +491,21 @@ pub fn plan_barriers<'a>(accesses: impl IntoIterator<Item = &'a DispatchAccess>)
 /// Dispatches in one adaptive window before re-evaluating the mode.
 pub const ADAPTIVE_WINDOW: u32 = 32;
 
+/// Mean threadgroups per dispatch above which a window counts as a
+/// large-grid window for the adaptive policy.
+///
+/// Wave-3 window logs at `06889bb5` showed Qwen3-4B windows at or below 849
+/// threadgroups and muse windows at or below 444, while gemma4 prefill windows
+/// reached 5,649–48,819 and its output-head window ~8,360. The threshold sits
+/// between those regimes, so large-grid models stay serial.
+pub const ADAPTIVE_LARGE_GRID_THREADGROUPS: u64 = 2048;
+
+/// Low-threadgroup windows to keep serial after a large-grid window before
+/// concurrent mode may be enabled again. Matches [`ADAPTIVE_WINDOW`] windows
+/// (32), preventing gemma's recurring large-grid windows from re-enabling
+/// concurrent mode between them.
+pub const ADAPTIVE_LARGE_GRID_COOLDOWN_WINDOWS: u32 = 32;
+
 /// What one closed adaptive window observed and decided.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AdaptiveDecision {
@@ -505,6 +520,10 @@ pub struct AdaptiveDecision {
     pub independent: u32,
     /// Mean threadgroups per dispatch in the window.
     pub avg_threadgroups: u64,
+    /// Mean sum of bound buffer sizes per dispatch in the window.
+    pub avg_bytes: u64,
+    /// Whether the window exceeded [`ADAPTIVE_LARGE_GRID_THREADGROUPS`].
+    pub large_grid: bool,
 }
 
 /// Adaptive concurrent-dispatch policy.
@@ -516,12 +535,20 @@ pub struct AdaptiveDecision {
 /// mode as hysteresis. Explicit barriers only pay off when enough independent
 /// dispatches can overlap, while a chain that needs a barrier on almost every
 /// dispatch is cheaper on a serial encoder.
+///
+/// Windows whose mean dispatch grid exceeds
+/// [`ADAPTIVE_LARGE_GRID_THREADGROUPS`] force serial mode and hold it for
+/// [`ADAPTIVE_LARGE_GRID_COOLDOWN_WINDOWS`] low-grid windows. Large-grid
+/// dispatches are the regime where memory pressure and tail-stall exposure are
+/// highest, and they are also where per-window hazard density is a poor guide.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AdaptiveConcurrency {
     preferred: DispatchMode,
     dispatches: u32,
     independent: u32,
     threadgroups: u64,
+    bytes: u64,
+    cooldown: u32,
 }
 
 impl Default for AdaptiveConcurrency {
@@ -538,6 +565,8 @@ impl AdaptiveConcurrency {
             dispatches: 0,
             independent: 0,
             threadgroups: 0,
+            bytes: 0,
+            cooldown: 0,
         }
     }
 
@@ -547,23 +576,37 @@ impl AdaptiveConcurrency {
     }
 
     /// Record one dispatch: `conflict` is whether it would need a barrier
-    /// after the prior epoch, and `threadgroups` is its grid size. Returns
-    /// the closed window's decision once [`ADAPTIVE_WINDOW`] dispatches have
-    /// accumulated.
-    pub fn record(&mut self, conflict: bool, threadgroups: u64) -> Option<AdaptiveDecision> {
+    /// after the prior epoch, `threadgroups` is its grid size, and `bytes` is
+    /// the sum of its bound buffer sizes. Returns the closed window's decision
+    /// once [`ADAPTIVE_WINDOW`] dispatches have accumulated.
+    pub fn record(
+        &mut self,
+        conflict: bool,
+        threadgroups: u64,
+        bytes: u64,
+    ) -> Option<AdaptiveDecision> {
         self.dispatches += 1;
         if !conflict {
             self.independent += 1;
         }
         self.threadgroups = self.threadgroups.saturating_add(threadgroups);
+        self.bytes = self.bytes.saturating_add(bytes);
         if self.dispatches < ADAPTIVE_WINDOW {
             return None;
         }
         let dispatches = self.dispatches;
         let independent = self.independent;
         let avg_threadgroups = self.threadgroups / u64::from(dispatches);
+        let avg_bytes = self.bytes / u64::from(dispatches);
         let previous = self.preferred;
-        if independent * 4 >= dispatches {
+        let large_grid = avg_threadgroups > ADAPTIVE_LARGE_GRID_THREADGROUPS;
+        if large_grid {
+            self.preferred = DispatchMode::Serial;
+            self.cooldown = ADAPTIVE_LARGE_GRID_COOLDOWN_WINDOWS;
+        } else if self.cooldown > 0 {
+            self.cooldown -= 1;
+            self.preferred = DispatchMode::Serial;
+        } else if independent * 4 >= dispatches {
             self.preferred = DispatchMode::Concurrent;
         } else if independent * 8 < dispatches {
             self.preferred = DispatchMode::Serial;
@@ -571,12 +614,15 @@ impl AdaptiveConcurrency {
         self.dispatches = 0;
         self.independent = 0;
         self.threadgroups = 0;
+        self.bytes = 0;
         Some(AdaptiveDecision {
             mode: self.preferred,
             changed: self.preferred != previous,
             dispatches,
             independent,
             avg_threadgroups,
+            avg_bytes,
+            large_grid,
         })
     }
 }
@@ -1120,10 +1166,11 @@ mod tests {
         policy: &mut AdaptiveConcurrency,
         independent: u32,
         threadgroups: u64,
+        bytes: u64,
     ) -> Option<AdaptiveDecision> {
         let mut decision = None;
         for index in 0..ADAPTIVE_WINDOW {
-            decision = policy.record(index >= independent, threadgroups);
+            decision = policy.record(index >= independent, threadgroups, bytes);
         }
         decision
     }
@@ -1133,33 +1180,35 @@ mod tests {
         let mut policy = AdaptiveConcurrency::new();
         assert_eq!(policy.preferred(), DispatchMode::Serial);
         for _ in 0..ADAPTIVE_WINDOW - 1 {
-            assert_eq!(policy.record(false, 128), None);
+            assert_eq!(policy.record(false, 128, 1024), None);
         }
         assert_eq!(policy.preferred(), DispatchMode::Serial);
-        let decision = policy.record(false, 128).expect("window closes");
+        let decision = policy.record(false, 128, 1024).expect("window closes");
         assert_eq!(decision.mode, DispatchMode::Concurrent);
         assert!(decision.changed);
         assert_eq!(decision.dispatches, ADAPTIVE_WINDOW);
         assert_eq!(decision.independent, ADAPTIVE_WINDOW);
         assert_eq!(decision.avg_threadgroups, 128);
+        assert_eq!(decision.avg_bytes, 1024);
+        assert!(!decision.large_grid);
         assert_eq!(policy.preferred(), DispatchMode::Concurrent);
 
         // An all-conflict window from a fresh policy never enables concurrent.
         let mut policy = AdaptiveConcurrency::new();
-        let decision = record_window(&mut policy, 0, 64).unwrap();
+        let decision = record_window(&mut policy, 0, 64, 512).unwrap();
         assert_eq!(decision.mode, DispatchMode::Serial);
         assert!(!decision.changed);
         assert_eq!(decision.independent, 0);
 
         // Exactly a quarter independent enables.
         let mut policy = AdaptiveConcurrency::new();
-        let decision = record_window(&mut policy, 8, 32).unwrap();
+        let decision = record_window(&mut policy, 8, 32, 512).unwrap();
         assert_eq!(decision.mode, DispatchMode::Concurrent);
         assert_eq!(decision.independent, 8);
 
         // 7/32 (21.9%) is in the hysteresis band: serial stays serial.
         let mut policy = AdaptiveConcurrency::new();
-        let decision = record_window(&mut policy, 7, 32).unwrap();
+        let decision = record_window(&mut policy, 7, 32, 512).unwrap();
         assert_eq!(decision.mode, DispatchMode::Serial);
     }
 
@@ -1167,14 +1216,14 @@ mod tests {
     fn adaptive_policy_disables_only_when_barrier_heavy_with_hysteresis() {
         let mut policy = AdaptiveConcurrency::new();
         assert_eq!(
-            record_window(&mut policy, ADAPTIVE_WINDOW, 16)
+            record_window(&mut policy, ADAPTIVE_WINDOW, 16, 512)
                 .unwrap()
                 .mode,
             DispatchMode::Concurrent
         );
 
         // 3/32 independent (< 1/8) switches back to serial.
-        let decision = record_window(&mut policy, 3, 16).unwrap();
+        let decision = record_window(&mut policy, 3, 16, 512).unwrap();
         assert_eq!(decision.mode, DispatchMode::Serial);
         assert!(decision.changed);
         assert_eq!(decision.independent, 3);
@@ -1182,21 +1231,64 @@ mod tests {
         // Re-enable; 4/32 (exactly 1/8) stays concurrent in the hysteresis
         // band.
         assert_eq!(
-            record_window(&mut policy, ADAPTIVE_WINDOW, 16)
+            record_window(&mut policy, ADAPTIVE_WINDOW, 16, 512)
                 .unwrap()
                 .mode,
             DispatchMode::Concurrent
         );
-        let decision = record_window(&mut policy, 4, 16).unwrap();
+        let decision = record_window(&mut policy, 4, 16, 512).unwrap();
         assert_eq!(decision.mode, DispatchMode::Concurrent);
         assert!(!decision.changed);
 
         // 4/32 independent from serial stays serial (below the enable
         // threshold).
         let mut policy = AdaptiveConcurrency::new();
-        let decision = record_window(&mut policy, 4, 16).unwrap();
+        let decision = record_window(&mut policy, 4, 16, 512).unwrap();
         assert_eq!(decision.mode, DispatchMode::Serial);
         assert!(!decision.changed);
+    }
+
+    #[test]
+    fn adaptive_policy_biases_large_grid_windows_to_serial_with_cooldown() {
+        // At the threshold the normal rules apply and concurrent is enabled.
+        let mut policy = AdaptiveConcurrency::new();
+        let decision = record_window(
+            &mut policy,
+            ADAPTIVE_WINDOW,
+            ADAPTIVE_LARGE_GRID_THREADGROUPS,
+            4096,
+        )
+        .unwrap();
+        assert_eq!(decision.mode, DispatchMode::Concurrent);
+        assert!(!decision.large_grid);
+
+        // One threadgroup above the threshold forces serial even with every
+        // dispatch independent.
+        let decision = record_window(
+            &mut policy,
+            ADAPTIVE_WINDOW,
+            ADAPTIVE_LARGE_GRID_THREADGROUPS + 1,
+            4096,
+        )
+        .unwrap();
+        assert_eq!(decision.mode, DispatchMode::Serial);
+        assert!(decision.changed);
+        assert!(decision.large_grid);
+        assert_eq!(decision.avg_bytes, 4096);
+
+        // Cooldown holds serial for the configured number of low-grid
+        // windows, even when every dispatch is independent.
+        for remaining in 0..ADAPTIVE_LARGE_GRID_COOLDOWN_WINDOWS {
+            let decision = record_window(&mut policy, ADAPTIVE_WINDOW, 64, 4096).unwrap();
+            assert_eq!(decision.mode, DispatchMode::Serial, "window {remaining}");
+            assert!(!decision.changed);
+            assert!(!decision.large_grid);
+        }
+
+        // The next low-grid independent window is allowed to enable again.
+        let decision = record_window(&mut policy, ADAPTIVE_WINDOW, 64, 4096).unwrap();
+        assert_eq!(decision.mode, DispatchMode::Concurrent);
+        assert!(decision.changed);
     }
 
     #[test]
