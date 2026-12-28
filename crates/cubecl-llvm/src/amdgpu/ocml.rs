@@ -20,9 +20,10 @@ impl MathLibrary for Ocml {
     }
 
     /// ocml has no `bf16` functions, so a `bf16` call evaluates the `f32` one.
+    /// Half-precision `asin` also evaluates at `f32` to avoid endpoint corruption on gfx1103/gfx1151.
     fn symbol(&self, base: &str, width: FloatWidth) -> Option<(String, FloatWidth)> {
         let width = match width {
-            // Vectorized half asin can return garbage at the endpoints on gfx1151.
+            // Vectorized half asin can return garbage at the endpoints on gfx1103/gfx1151.
             FloatWidth::F16 if base == "asin" => FloatWidth::F32,
             FloatWidth::BF16 => FloatWidth::F32,
             width => width,
