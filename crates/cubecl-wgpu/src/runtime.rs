@@ -8,7 +8,6 @@ use crate::{
 };
 use cubecl_common::device::{Device, DeviceService, ServiceId};
 use cubecl_common::profile::TimingMethod;
-use cubecl_core::WgpuCompilationOptions;
 use cubecl_core::device::{DeviceId, ServerUtilitiesHandle};
 use cubecl_core::ir::TargetProperties;
 use cubecl_core::server::ServerUtilities;
@@ -745,35 +744,34 @@ pub async fn try_init_setup_async<G: GraphicsApi>(
     Ok(setup)
 }
 
-/// The runtime name for `backend`, naming the compiler that serves it.
+/// The runtime name for `backend`, naming the initialized compiler that serves it.
 ///
-/// Read from the same options [`AutoCompiler`] picks its compiler from, so a device that fell
-/// back to WGSL says so, along with its API: DX12 and Vulkan on one card share a fingerprint.
-fn runtime_name(backend: wgpu::Backend, options: &WgpuCompilationOptions) -> &'static str {
-    match backend {
-        wgpu::Backend::Vulkan if options.supports_vulkan_compiler => "wgpu<spirv>",
-        wgpu::Backend::Metal if options.supports_msl_compiler => "wgpu<msl>",
-        wgpu::Backend::Vulkan => "wgpu<wgsl-vulkan>",
-        wgpu::Backend::Metal => "wgpu<wgsl-metal>",
-        wgpu::Backend::Dx12 => "wgpu<wgsl-dx12>",
-        wgpu::Backend::Gl => "wgpu<wgsl-gl>",
+/// When using WGSL, includes the graphics API so DX12, Vulkan, Metal, and GL on one card keep
+/// distinct runtime identities.
+fn runtime_name(backend: wgpu::Backend, lang_tag: &str) -> &'static str {
+    match (backend, lang_tag) {
+        (_, "spirv") => "wgpu<spirv>",
+        (_, "msl") => "wgpu<msl>",
+        (wgpu::Backend::Vulkan, _) => "wgpu<wgsl-vulkan>",
+        (wgpu::Backend::Metal, _) => "wgpu<wgsl-metal>",
+        (wgpu::Backend::Dx12, _) => "wgpu<wgsl-dx12>",
+        (wgpu::Backend::Gl, _) => "wgpu<wgsl-gl>",
         _ => "wgpu<wgsl>",
     }
 }
 
 fn adapter_fingerprint(
     backend: wgpu::Backend,
-    options: &WgpuCompilationOptions,
+    lang_tag: &str,
+    supports_wgsl_fma: bool,
     vendor: u32,
     device: u32,
     name: &str,
     plane_size: Option<u32>,
 ) -> String {
-    let prefix = match backend {
-        wgpu::Backend::Vulkan if options.supports_vulkan_compiler => "spirv",
-        wgpu::Backend::Metal if options.supports_msl_compiler => "msl",
-        wgpu::Backend::Metal => "wgsl_metal",
-        _ => "wgsl",
+    let prefix = match (backend, lang_tag) {
+        (wgpu::Backend::Metal, "wgsl") => "wgsl_metal",
+        (_, tag) => tag,
     };
     let identity = if vendor == 0 && device == 0 && !name.is_empty() {
         format!("{prefix}_{name}")
@@ -782,7 +780,7 @@ fn adapter_fingerprint(
     };
     // WGSL with and without `fma` produces different shader source; keep their persisted
     // artifacts apart (SpirV/MSL ignore the WGSL switch).
-    let identity = if prefix.starts_with("wgsl") && !options.supports_wgsl_fma {
+    let identity = if prefix.starts_with("wgsl") && !supports_wgsl_fma {
         format!("{identity}_nofma")
     } else {
         identity
@@ -905,7 +903,7 @@ fn try_create_compute_server<C: WgpuCompiler>(
         time_measurement,
         DeviceIdentity {
             name: adapter_info.name.clone(),
-            // Compiler selection finishes in register_features below.
+            // Compiler selection finishes in C::init below.
             fingerprint: String::new(),
             physical: backend::physical_device(&setup.adapter, &adapter_info),
         },
@@ -933,14 +931,6 @@ fn try_create_compute_server<C: WgpuCompiler>(
     }
 
     backend::register_features(&setup.adapter, &mut device_props, &mut compilation_options);
-    device_props.identity.fingerprint = adapter_fingerprint(
-        setup.backend,
-        &compilation_options,
-        adapter_info.vendor,
-        adapter_info.device,
-        &adapter_info.name,
-        plane_size,
-    );
     #[cfg(feature = "spirv")]
     if device_props.features.host_memory_import {
         device_props.features.host_memory_import =
@@ -988,8 +978,19 @@ fn try_create_compute_server<C: WgpuCompiler>(
     let compiler = C::init(setup.backend, &compilation_options);
     compiler.limit_properties(&mut device_props);
 
+    let lang_tag = compiler.lang_tag();
+    device_props.identity.fingerprint = adapter_fingerprint(
+        setup.backend,
+        lang_tag,
+        compilation_options.supports_wgsl_fma,
+        adapter_info.vendor,
+        adapter_info.device,
+        &adapter_info.name,
+        plane_size,
+    );
+
     let logger = alloc::sync::Arc::new(ServerLogger::default());
-    let name = runtime_name(setup.backend, &compilation_options);
+    let name = runtime_name(setup.backend, lang_tag);
 
     let allocator = ContiguousMemoryLayoutPolicy::new(device_props.memory.alignment as usize);
     let memory_properties = device_props.memory.clone();
@@ -1482,47 +1483,48 @@ mod device_tests {
 
     #[test]
     fn wgsl_runtime_names_its_api() {
-        let wgsl = WgpuCompilationOptions::default();
-        let vulkan = runtime_name(wgpu::Backend::Vulkan, &wgsl);
-        assert_ne!(vulkan, runtime_name(wgpu::Backend::Gl, &wgsl));
-        assert_ne!(vulkan, runtime_name(wgpu::Backend::Dx12, &wgsl));
+        let vulkan = runtime_name(wgpu::Backend::Vulkan, "wgsl");
+        let metal = runtime_name(wgpu::Backend::Metal, "wgsl");
+        let gl = runtime_name(wgpu::Backend::Gl, "wgsl");
+        let dx12 = runtime_name(wgpu::Backend::Dx12, "wgsl");
+        assert_ne!(vulkan, metal);
+        assert_ne!(vulkan, gl);
+        assert_ne!(vulkan, dx12);
+        assert_ne!(metal, gl);
+        assert_ne!(metal, dx12);
+        assert_ne!(gl, dx12);
     }
 
     #[test]
     fn adapter_fingerprint_matches_backend_compiler() {
-        let msl = WgpuCompilationOptions {
-            supports_msl_compiler: true,
-            ..Default::default()
-        };
-        let spirv = WgpuCompilationOptions {
-            supports_vulkan_compiler: true,
-            ..Default::default()
-        };
-        let wgsl = WgpuCompilationOptions::default();
         assert_eq!(
-            adapter_fingerprint(wgpu::Backend::Metal, &msl, 0, 0, "Apple M4", None),
+            adapter_fingerprint(wgpu::Backend::Metal, "msl", true, 0, 0, "Apple M4", None),
             "msl_Apple M4"
         );
         assert_eq!(
-            adapter_fingerprint(wgpu::Backend::Metal, &wgsl, 0, 0, "Apple M4", None),
+            adapter_fingerprint(wgpu::Backend::Metal, "wgsl", true, 0, 0, "Apple M4", None),
             "wgsl_metal_Apple M4"
         );
         assert_eq!(
-            adapter_fingerprint(wgpu::Backend::Vulkan, &spirv, 0x1002, 0x1586, "AMD", None),
+            adapter_fingerprint(
+                wgpu::Backend::Vulkan,
+                "spirv",
+                true,
+                0x1002,
+                0x1586,
+                "AMD",
+                None
+            ),
             "spirv_4098_5510"
         );
     }
 
     #[test]
     fn adapter_fingerprint_separates_wgsl_fma() {
-        let fma = WgpuCompilationOptions::default();
-        let no_fma = WgpuCompilationOptions {
-            supports_wgsl_fma: false,
-            ..fma
-        };
         let with = adapter_fingerprint(
             wgpu::Backend::Vulkan,
-            &fma,
+            "wgsl",
+            true,
             0x5143,
             0x1234,
             "Qualcomm Adreno",
@@ -1530,7 +1532,8 @@ mod device_tests {
         );
         let without = adapter_fingerprint(
             wgpu::Backend::Vulkan,
-            &no_fma,
+            "wgsl",
+            false,
             0x5143,
             0x1234,
             "Qualcomm Adreno",
@@ -1540,20 +1543,20 @@ mod device_tests {
         assert_eq!(without, "wgsl_20803_4660_nofma");
 
         // Native compilers ignore the WGSL FMA option.
-        let spirv = WgpuCompilationOptions {
-            supports_vulkan_compiler: true,
-            ..fma
-        };
-        let spirv_no_fma = WgpuCompilationOptions {
-            supports_vulkan_compiler: true,
-            supports_wgsl_fma: false,
-            ..fma
-        };
         assert_eq!(
-            adapter_fingerprint(wgpu::Backend::Vulkan, &spirv, 0x1002, 0x1586, "AMD", None),
             adapter_fingerprint(
                 wgpu::Backend::Vulkan,
-                &spirv_no_fma,
+                "spirv",
+                true,
+                0x1002,
+                0x1586,
+                "AMD",
+                None
+            ),
+            adapter_fingerprint(
+                wgpu::Backend::Vulkan,
+                "spirv",
+                false,
                 0x1002,
                 0x1586,
                 "AMD",
@@ -1564,16 +1567,13 @@ mod device_tests {
 
     #[test]
     fn adapter_fingerprint_separates_vulkan_plane_sizes() {
-        for (supports_vulkan_compiler, prefix) in [(true, "spirv"), (false, "wgsl")] {
-            let options = WgpuCompilationOptions {
-                supports_vulkan_compiler,
-                ..Default::default()
-            };
+        for prefix in ["spirv", "wgsl"] {
             for (vendor, device, id) in [(0x1002, 0x1586, "4098_5510"), (0, 0, "AMD")] {
                 let key = |size| {
                     adapter_fingerprint(
                         wgpu::Backend::Vulkan,
-                        &options,
+                        prefix,
+                        true,
                         vendor,
                         device,
                         "AMD",
@@ -1584,6 +1584,124 @@ mod device_tests {
                 assert_eq!(key(Some(32)), format!("{prefix}_{id}_plane32"));
                 assert_eq!(key(Some(64)), format!("{prefix}_{id}_plane64"));
             }
+        }
+    }
+
+    #[test]
+    fn explicit_wgsl_identity_differs_from_native_compiler_when_available() {
+        use cubecl_core::{Compiler, WgpuCompilationOptions};
+        let spirv_options = WgpuCompilationOptions {
+            supports_vulkan_compiler: true,
+            ..Default::default()
+        };
+        let wgsl_vulkan = crate::WgslCompiler::init(wgpu::Backend::Vulkan, &spirv_options);
+        let wgsl_vulkan_tag = wgsl_vulkan.lang_tag();
+        let wgsl_vulkan_name = runtime_name(wgpu::Backend::Vulkan, wgsl_vulkan_tag);
+        let wgsl_vulkan_fp = adapter_fingerprint(
+            wgpu::Backend::Vulkan,
+            wgsl_vulkan_tag,
+            true,
+            0x1002,
+            0x1586,
+            "AMD",
+            Some(64),
+        );
+        assert_eq!(wgsl_vulkan_name, "wgpu<wgsl-vulkan>");
+        assert_eq!(wgsl_vulkan_fp, "wgsl_4098_5510_plane64");
+        #[cfg(feature = "spirv")]
+        {
+            let auto_vulkan = AutoCompiler::init(wgpu::Backend::Vulkan, &spirv_options);
+            let auto_vulkan_tag = auto_vulkan.lang_tag();
+            assert_eq!(auto_vulkan_tag, "spirv");
+            assert_eq!(
+                runtime_name(wgpu::Backend::Vulkan, auto_vulkan_tag),
+                "wgpu<spirv>"
+            );
+            assert_eq!(
+                adapter_fingerprint(
+                    wgpu::Backend::Vulkan,
+                    auto_vulkan_tag,
+                    true,
+                    0x1002,
+                    0x1586,
+                    "AMD",
+                    Some(64),
+                ),
+                "spirv_4098_5510_plane64"
+            );
+            assert_ne!(
+                runtime_name(wgpu::Backend::Vulkan, auto_vulkan_tag),
+                wgsl_vulkan_name
+            );
+            assert_ne!(
+                adapter_fingerprint(
+                    wgpu::Backend::Vulkan,
+                    auto_vulkan_tag,
+                    true,
+                    0x1002,
+                    0x1586,
+                    "AMD",
+                    Some(64),
+                ),
+                wgsl_vulkan_fp
+            );
+        }
+
+        let msl_options = WgpuCompilationOptions {
+            supports_msl_compiler: true,
+            ..Default::default()
+        };
+        let wgsl_metal = crate::WgslCompiler::init(wgpu::Backend::Metal, &msl_options);
+        let wgsl_metal_tag = wgsl_metal.lang_tag();
+        let wgsl_metal_name = runtime_name(wgpu::Backend::Metal, wgsl_metal_tag);
+        let wgsl_metal_fp = adapter_fingerprint(
+            wgpu::Backend::Metal,
+            wgsl_metal_tag,
+            true,
+            0,
+            0,
+            "Apple M4",
+            None,
+        );
+        assert_eq!(wgsl_metal_name, "wgpu<wgsl-metal>");
+        assert_eq!(wgsl_metal_fp, "wgsl_metal_Apple M4");
+        #[cfg(feature = "msl")]
+        {
+            let auto_metal = AutoCompiler::init(wgpu::Backend::Metal, &msl_options);
+            let auto_metal_tag = auto_metal.lang_tag();
+            assert_eq!(auto_metal_tag, "msl");
+            assert_eq!(
+                runtime_name(wgpu::Backend::Metal, auto_metal_tag),
+                "wgpu<msl>"
+            );
+            assert_eq!(
+                adapter_fingerprint(
+                    wgpu::Backend::Metal,
+                    auto_metal_tag,
+                    true,
+                    0,
+                    0,
+                    "Apple M4",
+                    None
+                ),
+                "msl_Apple M4"
+            );
+            assert_ne!(
+                runtime_name(wgpu::Backend::Metal, auto_metal_tag),
+                wgsl_metal_name
+            );
+            assert_ne!(
+                adapter_fingerprint(
+                    wgpu::Backend::Metal,
+                    auto_metal_tag,
+                    true,
+                    0,
+                    0,
+                    "Apple M4",
+                    None
+                ),
+                wgsl_metal_fp
+            );
         }
     }
 }
