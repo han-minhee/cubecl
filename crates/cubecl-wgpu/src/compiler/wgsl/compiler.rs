@@ -305,7 +305,7 @@ mod tests {
     /// A unit's packed dot product of one lane.
     #[cube(launch)]
     fn dp4a_lane(a: &[i32], b: &[i32], out: &mut [i32]) {
-        let i = ABSOLUTE_POS as usize;
+        let i = ABSOLUTE_POS;
         if i < 64usize {
             out[i] = dp4a(a[i], b[i], out[i]);
         }
@@ -321,11 +321,11 @@ mod tests {
         fma(a, b, c)
     }
 
-    /// Both an uncontracted-looking multiply-add (which InstCombine fuses by default) and an
+    /// Both an uncontracted-looking multiply-add (which `InstCombine` fuses by default) and an
     /// explicit `fma()` call.
     #[cube(launch)]
     fn fma_probe(a: &[f32], b: &[f32], c: &[f32], out: &mut [f32], fused: &mut [f32]) {
-        let i = ABSOLUTE_POS as usize;
+        let i = ABSOLUTE_POS;
         if i < 64usize {
             out[i] = multiply_add(a[i], b[i], c[i]);
             fused[i] = explicit_fma(a[i], b[i], c[i]);

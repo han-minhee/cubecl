@@ -1664,8 +1664,8 @@ mod bind_group_cache_tests {
     /// end of the LRU order, which is the worst case for a linear move-to-back.
     fn bench_cycle_hits(cache: &mut TestCache, resources: &[TestResources], ops: usize) -> f64 {
         let entries = resources.len();
-        for index in 0..ops.min(entries) {
-            std::hint::black_box(cache.get(&index, &resources[index]));
+        for (index, resource) in resources.iter().enumerate().take(ops.min(entries)) {
+            std::hint::black_box(cache.get(&index, resource));
         }
         let start = Instant::now();
         for index in 0..ops {
