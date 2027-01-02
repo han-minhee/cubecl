@@ -83,6 +83,17 @@ pub fn resolve_wgsl_fma(backend: wgpu::Backend, vendor: u32, env: Option<&str>) 
     !(backend == wgpu::Backend::Vulkan && vendor == QUALCOMM_VENDOR_ID)
 }
 
+/// Whether the WGSL target should emit `dot4I8Packed`.
+///
+/// Native Naga lowers `dot4I8Packed` to HLSL `dot4add_i8packed` (Shader Model 6.4+) on DX12 and
+/// SPIR-V `OpSDot` on Vulkan. On DX12, missing `Features::SUBGROUP` indicates the FXC Shader Model
+/// 5.1 fallback where `dot4add_i8packed` is unsupported, so keep the polyfill there.
+/// Browser validators gate the builtin behind `packed_4x8_integer_dot_product`, which Naga
+/// rejects, so wasm also keeps the polyfill.
+pub fn resolve_wgsl_dp4a(backend: wgpu::Backend, has_subgroups: bool, is_wasm: bool) -> bool {
+    !is_wasm && !(backend == wgpu::Backend::Dx12 && !has_subgroups)
+}
+
 pub fn register_wgsl_features(
     adapter: &wgpu::Adapter,
     props: &mut cubecl_ir::DeviceProperties,
@@ -92,12 +103,10 @@ pub fn register_wgsl_features(
     if props.supports_type(ElemType::UInt(UIntKind::U64)) {
         comp_options.supports_u64 = true;
     }
-    // Native Naga parses `dot4I8Packed` without an enable directive and lowers it to the target's
-    // own packed dot product (HLSL `dot4add_i8packed` from shader model 6.4, SPIR-V `OpSDot`).
-    // Browser validators gate the builtin behind the `packed_4x8_integer_dot_product` language
-    // extension, which Naga rejects, so wasm keeps the polyfill.
-    comp_options.supports_wgsl_dp4a = !cfg!(target_family = "wasm");
     let info = adapter.get_info();
+    let has_subgroups = adapter.features().contains(wgpu::Features::SUBGROUP);
+    comp_options.supports_wgsl_dp4a =
+        resolve_wgsl_dp4a(info.backend, has_subgroups, cfg!(target_family = "wasm"));
     comp_options.supports_wgsl_fma = resolve_wgsl_fma(
         info.backend,
         info.vendor,
@@ -202,5 +211,15 @@ mod tests {
             assert!(!resolve_wgsl_fma(adreno.0, adreno.1, Some(ignored)));
             assert!(resolve_wgsl_fma(amd.0, amd.1, Some(ignored)));
         }
+    }
+
+    #[test]
+    fn wgsl_dp4a_requires_subgroups_on_dx12() {
+        assert!(!resolve_wgsl_dp4a(wgpu::Backend::Dx12, false, false));
+        assert!(resolve_wgsl_dp4a(wgpu::Backend::Dx12, true, false));
+        assert!(!resolve_wgsl_dp4a(wgpu::Backend::Dx12, true, true));
+        assert!(resolve_wgsl_dp4a(wgpu::Backend::Vulkan, false, false));
+        assert!(resolve_wgsl_dp4a(wgpu::Backend::Metal, false, false));
+        assert!(!resolve_wgsl_dp4a(wgpu::Backend::Vulkan, true, true));
     }
 }

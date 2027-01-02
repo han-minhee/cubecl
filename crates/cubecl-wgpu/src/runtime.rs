@@ -946,6 +946,13 @@ fn try_create_compute_server<C: WgpuCompiler>(
             use cubecl_ir::features::Plane;
 
             device_props.features.plane.insert(Plane::Ops);
+        } else if setup.backend == wgpu::Backend::Dx12
+            && setup.adapter.get_info().device_type != wgpu::DeviceType::Cpu
+        {
+            log::warn!(
+                "DX12 adapter '{}' does not expose wgpu::Features::SUBGROUP; shaders requiring subgroup ops will fail WGSL validation (commonly caused by FXC Shader Model 5.1 fallback when dxcompiler.dll/dxil.dll are unavailable — install DXC, set WGPU_DX12_COMPILER=dxc, or use Vulkan)",
+                adapter_info.name
+            );
         }
     }
 
@@ -1216,6 +1223,7 @@ fn new_instance(backend: wgpu::Backend, flags: InstanceFlags) -> wgpu::Instance 
     wgpu::Instance::new(wgpu::InstanceDescriptor {
         backends: backend.into(),
         flags,
+        backend_options: wgpu::BackendOptions::from_env_or_default(),
         ..wgpu::InstanceDescriptor::new_without_display_handle()
     })
 }
