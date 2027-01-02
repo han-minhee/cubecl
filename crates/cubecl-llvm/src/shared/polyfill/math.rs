@@ -3,6 +3,8 @@ use crate::{
     shared::polyfill::transcendental::{atan, atan2, cos, exp, exp2, ln, powf, sin, tanh},
 };
 pub use cubecl_core::frontend::polyfills::powi;
+#[cfg(feature = "nvptx")]
+use cubecl_core::ir::nvidia::SmArch;
 use cubecl_core::{
     ir::dialect::{
         bitwise::{BitwiseNotOp, BytePermuteOp, FindFirstSetOp},
@@ -38,12 +40,14 @@ fn supports_amdgpu_sdot4(ctx: &Context) -> bool {
 #[op_interface_impl]
 impl LowerOp for Dp4aOp {
     fn should_lower(&self, ctx: &Context) -> bool {
-        #[cfg(feature = "amdgpu")]
-        if supports_amdgpu_sdot4(ctx) {
-            return false;
+        match ctx.target() {
+            #[cfg(feature = "nvptx")]
+            LlvmTarget::Nvptx => !ctx.aux_ty::<SmArch>().has_dp4a(),
+            #[cfg(feature = "cpu")]
+            LlvmTarget::Cpu => true,
+            #[cfg(feature = "amdgpu")]
+            LlvmTarget::AmdGpu => !supports_amdgpu_sdot4(ctx),
         }
-        let _ = ctx;
-        true
     }
 
     fn lower(&self, scope: &Scope) -> Vec<Value> {
