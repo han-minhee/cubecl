@@ -661,10 +661,10 @@ mod contraction_after_mem2reg_tests {
     /// promotes the local away.
     #[cube(launch)]
     fn product_through_local(a: &[f32], b: &[f32], out: &mut [f32]) {
-        let i = ABSOLUTE_POS as usize;
+        let i = ABSOLUTE_POS;
         if i < 64usize {
             let mut value = a[i] * b[i];
-            value = value + 0.5f32;
+            value += 0.5f32;
             out[i] = value;
         }
     }
